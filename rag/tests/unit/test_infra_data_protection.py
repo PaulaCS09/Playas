@@ -129,3 +129,44 @@ def test_ignore_changes_parser(body: str, expected: set[str] | None) -> None:
         f'resource "aws_instance" "x" {{\n  lifecycle {{\n    prevent_destroy = true\n    {body}\n  }}\n}}\n'
     )
     assert _ignore_changes(_resource_block(text, "aws_instance", "x")) == expected
+
+
+# I2: los discos raíz de las EC2 vectoriales guardan los datos de ChromaDB y los
+# modelos de Ollama; deben estar cifrados.
+def _root_device_encrypted(block: str) -> bool:
+    root = re.search(r"root_block_device\s*\{[^}]*\}", block)
+    return bool(root and re.search(r"^\s*encrypted\s*=\s*true\b", root.group(0), re.MULTILINE))
+
+
+@pytest.mark.parametrize(("path", "name"), VECTOR_INSTANCES)
+def test_vector_instances_encrypt_root_volume(path: str, name: str) -> None:
+    text = _strip_comments((REPO_ROOT / path).read_text(encoding="utf-8"))
+    block = _resource_block(text, "aws_instance", name)
+    assert _root_device_encrypted(block), (
+        f"{path}: aws_instance.{name} debe tener root_block_device con encrypted = true"
+    )
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        pytest.param("encrypted = true", True, id="cifrado"),
+        pytest.param("encrypted = false", False, id="desactivado"),
+        pytest.param("volume_size = 20", False, id="ausente"),
+        pytest.param("# encrypted = true", False, id="comentado"),
+        pytest.param("volume_size = 20 # encrypted = true", False, id="comentado-al-final"),
+    ],
+)
+def test_root_encryption_parser(body: str, expected: bool) -> None:
+    text = _strip_comments(
+        f'resource "aws_instance" "x" {{\n  root_block_device {{\n    {body}\n  }}\n}}\n'
+    )
+    assert _root_device_encrypted(_resource_block(text, "aws_instance", "x")) is expected
+
+
+def test_encrypted_outside_root_block_does_not_count() -> None:
+    text = _strip_comments(
+        'resource "aws_instance" "x" {\n  encrypted = true\n  root_block_device {\n'
+        "    volume_size = 20\n  }\n}\n"
+    )
+    assert not _root_device_encrypted(_resource_block(text, "aws_instance", "x"))

@@ -93,6 +93,7 @@ resource "aws_instance" "chromadb" {
   root_block_device {
     volume_size = 30
     volume_type = "gp3"
+    encrypted   = true # clave gestionada por AWS (aws/ebs)
   }
 
   user_data = file("${path.module}/scripts/ec2_chroma_db.sh")

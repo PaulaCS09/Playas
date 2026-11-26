@@ -75,6 +75,7 @@ resource "aws_instance" "ollama" {
   root_block_device {
     volume_size = 20
     volume_type = "gp3"
+    encrypted   = true # clave gestionada por AWS (aws/ebs)
   }
 
   user_data = file("${path.module}/scripts/ec2_ollama_embeddings.sh")
