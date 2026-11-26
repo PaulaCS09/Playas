@@ -18,9 +18,10 @@ se interpreta como "no hay state".
 | `hay terraform.tfstate local` | State anterior a la migración a S3 | Migración manual (README raíz, paso 2); no borrarlo |
 | `existe <key>.tflock` en `status` | Apply en curso o interrumpido | Confirmar que nadie más opera; luego `force-unlock` manual |
 | `plan rag` pide `chroma_host` u otras variables | Falta `deploy vector` | Desplegar en orden: ingesta → vector → rag |
-| `s3_bucket_name … no es el bucket de ingesta` | tfvars de rag con el bucket de otra cuenta | Usar el valor que muestra `deploy ingesta` |
+| `s3_bucket_name … no es el bucket de ingesta` | tfvars de rag con el bucket de otra cuenta | Usar `rag-playas-data-<cuenta>` de la cuenta actual (fuera de Academy, el valor que muestra `deploy ingesta`; en Academy se escribe a mano, ver [L1](AWS_ACADEMY.md#restricciones-que-condicionan-la-infraestructura)) |
 | `health`: ChromaDB/Ollama sin respuesta | EC2 parada, user-data aún instalando, o tu IP fuera de `operator_cidr_blocks` | `status`; esperar hasta 15 min; añadir tu IP /32 |
 | `health`: `/api/ready` falla y `/api/health` responde | Grafo sin compilar o índice vacío | Revisar logs: `aws logs tail /ecs/rag-playas-prod-app --follow` |
 | Siembra de usuarios falla por ECS Exec | Agente SSM aún no listo o falta session-manager-plugin | Reintentar; instalar el plugin |
 | `Terraform X: los stacks exigen ~> 1.17.1` | Versión local distinta | Instalar Terraform 1.17.1 |
+| `deploy ingesta` falla con AccessDenied en `s3:GetBucketObjectLockConfiguration` ("explicit deny in a service control policy") | L1: la SCP del Learner Lab lo deniega y el provider lo lee tras crear el bucket | No reintentar ni tocar el state; ver [L1](AWS_ACADEMY.md#restricciones-que-condicionan-la-infraestructura) |
 | `Sin s3:ListBucketVersions` | Permiso no concedido en el lab | La protección de state vacío no puede usarse; desplegar un stack nuevo exige revisión manual |

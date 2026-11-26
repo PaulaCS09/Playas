@@ -44,6 +44,7 @@ cp backend.hcl.example backend.hcl             #    y sustituir <ACCOUNT_ID>
 cp vector-infraestructura/terraform.tfvars.example vector-infraestructura/terraform.tfvars
 chmod 600 vector-infraestructura/terraform.tfvars   # 3. ajustar operator_cidr_blocks, etc.
 scripts/playas.sh plan ingesta                 # 4. revisar
+# En AWS Academy NO ejecutar: ver nota L1 tras este bloque
 ALLOW_EMPTY_STATE=1 scripts/playas.sh deploy ingesta
 #    copiar el s3_bucket_name mostrado a rag/infrastructure/terraform.tfvars
 ALLOW_EMPTY_STATE=1 scripts/playas.sh deploy vector
@@ -53,6 +54,13 @@ ALLOW_EMPTY_STATE=1 scripts/playas.sh deploy rag
 scripts/playas.sh health                       # 6. comprobar
 scripts/playas.sh backup-state all             # 7. copia cifrada fuera de AWS
 ```
+
+> **AWS Academy (L1).** No relances `deploy ingesta`: una SCP del Learner Lab deniega
+> `s3:GetBucketObjectLockConfiguration` y el apply falla. Escribe a mano
+> `s3_bucket_name = "rag-playas-data-<cuenta>"` en `rag/infrastructure/terraform.tfvars`.
+> En una cuenta nueva donde el bucket de datos aún no existe, su creación inicial en Academy
+> también está pendiente de ADR-006: escribir el nombre a mano hace pasar `doctor`, pero no crea el bucket.
+> Detalle y estado en [L1](AWS_ACADEMY.md#restricciones-que-condicionan-la-infraestructura).
 
 Antes de escribir `si`, si `RAG_EXPECTED_AWS_ACCOUNT_ID` no está exportada,
 `bootstrap` pide escribir el ID de la cuenta detectada (`cmd_bootstrap` en `scripts/playas.sh`);
@@ -87,7 +95,8 @@ conocer (todos verificables en el script):
 
 - **No despliega ingesta.** Solo ejecuta `vector-infraestructura/scripts/deploy.sh` y
   `rag/infrastructure/scripts/deploy.sh` (pasos "Desplegando infraestructura vectorial" y "Desplegando aplicación RAG"). `s3_bucket_name` debe
-  venir de un despliegue previo de ingesta (`scripts/playas.sh deploy ingesta`).
+  venir de un despliegue previo de ingesta (`scripts/playas.sh deploy ingesta`); en AWS Academy,
+  mientras siga [L1](AWS_ACADEMY.md#restricciones-que-condicionan-la-infraestructura), se escribe a mano con el patrón `rag-playas-data-<cuenta>`.
 - **Clona `https://github.com/jpospinalo/playas.git`** (`REPO_URL`) y, si
   `~/playas` ya existe, se detiene si la rama no es `main` (variable `BRANCH`).
 - **No copia `vector-infraestructura/terraform.tfvars`** (copia `backend.hcl`, la clave de

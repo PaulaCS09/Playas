@@ -60,7 +60,7 @@ flowchart LR
 | vector `chromadb_private_ip` | `chroma_host` | `vector-infraestructura/scripts/deploy.sh` |
 | vector `ollama_private_ip` | `ollama_base_url` (`http://<ip>:11434`) | idem |
 | vector `vector_clients_security_group_id` | `vector_clients_security_group_id` | idem |
-| ingesta `s3_bucket_name` | `s3_bucket_name` | manual; `deploy ingesta` muestra el valor |
+| ingesta `s3_bucket_name` | `s3_bucket_name` | manual; `deploy ingesta` muestra el valor (en Academy no se relanza por [L1](AWS_ACADEMY.md#restricciones-que-condicionan-la-infraestructura): se escribe a mano `rag-playas-data-<cuenta>`) |
 | — | `postgres_password`, `jwt_secret_key` | generados por el deploy de vector si son placeholders |
 
 `scripts/playas.sh doctor` comprueba que esos valores existen y que
@@ -118,6 +118,14 @@ cada stack se planifica sin leer el state de otro.
   `vector-infraestructura/scripts/deploy.sh`. Si se define solo por variable de entorno y
   `vector_clients_security_group_id` está vacío, `doctor` avisa en lugar de fallar.
   Recomendación: definirlo en el tfvars.
+- **Endurecimiento pendiente del bucket de datos (I1).** `aws_s3_bucket.data`
+  (`ingesta/infrastructure/s3.tf`) tiene acceso público bloqueado, SSE-S3, versionado y
+  `prevent_destroy`, pero no define una política que deniegue las peticiones sin TLS
+  (`aws:SecureTransport`, que sí tiene el bucket del State en `scripts/bootstrap_tfstate_bucket.sh`),
+  ni un `aws_s3_bucket_ownership_controls` con `BucketOwnerEnforced` (AWS lo aplica por defecto
+  a los buckets nuevos, pero Terraform no lo fija), ni una regla de ciclo de vida para versiones no actuales:
+  el versionado acumula versiones antiguas del corpus y su coste. Decisión del 26-nov-2026: se hará
+  tras la demo como cambio aparte, que solo añadirá recursos sin reemplazar el bucket y pasará por plan y aprobación. Aplicarlo depende de resolver antes L1 (ADR-006), porque un apply de ingesta falla en Academy.
 
 ## Pendiente de validar en una cuenta real
 
@@ -128,3 +136,4 @@ cada stack se planifica sin leer el state de otro.
 | EFS con autorización IAM | `ClientMount`/`ClientWrite` de LabRole |
 | AWS Backup del EFS | Desactivado por defecto (`enable_efs_backup`) |
 | Coste por sesión | No medido |
+| `deploy ingesta` en Academy | No se valida: falla por L1 (AccessDenied observado en `s3:GetBucketObjectLockConfiguration`, 2026-11-26) |

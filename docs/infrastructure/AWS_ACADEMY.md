@@ -1,7 +1,7 @@
 # AWS Academy Learner Lab
 
-Ningún permiso de esta tabla se ha observado en una ejecución real
-registrada en el repositorio. **Probable**: flujo que ya usaba `main`.
+Salvo lo indicado con fecha en la columna Estado de las filas de S3, ningún permiso
+de esta tabla se ha observado en una ejecución real registrada en el repositorio. **Probable**: flujo que ya usaba `main`.
 **No verificado**: nuevo o señalado como no comprobado.
 
 ## Restricciones que condicionan la infraestructura
@@ -16,15 +16,31 @@ registrada en el repositorio. **Probable**: flujo que ya usaba `main`.
   bastion `LabInstanceProfile`, y las EC2 el key pair `vockey`.
 - **Una cuenta por integrante**: el bucket del state y el de datos llevan el
   ID de cuenta en el nombre; `RAG_EXPECTED_AWS_ACCOUNT_ID` evita operar en otra.
+- **L1: `deploy ingesta` falla en el apply** (observado el 2026-11-26 en la
+  cuenta real de un integrante y confirmado con AWS CLI: `aws s3api get-object-lock-configuration`
+  devuelve AccessDenied "with an explicit deny in a service control policy"). Una
+  SCP del Learner Lab deniega `s3:GetBucketObjectLockConfiguration`. El
+  provider `hashicorp/aws` 5.100.0 (`ingesta/infrastructure/.terraform.lock.hcl`)
+  crea `aws_s3_bucket.data` (`ingesta/infrastructure/s3.tf`) pero no puede
+  leerlo después, porque consulta su Object Lock. El bucket `rag-playas-data-<cuenta>`
+  existe y se le aplicaron a mano Block Public Access, SSE-S3 y versionado. El
+  state de ingesta podría tener el recurso como `tainted`; no se toca. Hasta
+  resolverlo (ADR-006 pendiente, tras la demo y con autorización): no relanzar
+  `deploy ingesta` y escribir `s3_bucket_name = "rag-playas-data-<cuenta>"` a mano en
+  `rag/infrastructure/terraform.tfvars`, sin usar el output de ingesta.
+  Opciones a evaluar en ADR-006 (requieren autorización; ambas alteran el State de
+  ingesta): crear el bucket por CLI como el del state
+  (`scripts/bootstrap_tfstate_bucket.sh`) y que Terraform gestione solo su
+  configuración, o un bloque `removed`.
 
 ## Permisos utilizados
 
 | Servicio | Operaciones | Estado |
 |---|---|---|
 | STS | GetCallerIdentity | probable |
-| S3 (state) | CreateBucket, Put/Get de versionado, cifrado, PAB, ownership y política; HeadBucket; Get/Put/DeleteObject (state y `.tflock`) | no verificado |
-| S3 (state) | ListBucketVersions (protección de state vacío) | no verificado — `doctor` lo comprueba |
-| S3 (datos) | CreateBucket, versionado, SSE, PAB; `s3 cp/rm` (export de Postgres) | no verificado / probable |
+| S3 (state) | CreateBucket, Put/Get de versionado, cifrado, PAB, ownership y política; HeadBucket; Get/Put/DeleteObject (state y `.tflock`) | observado el 2026-11-26: el bootstrap creó el bucket y aplicó su configuración (versionado, SSE, PAB, ownership, política TLS), leída con `--verify-only`; lectura y escritura del state y `.tflock` funcionan |
+| S3 (state) | ListBucketVersions (protección de state vacío) | observado el 2026-11-26: `doctor` lo comprobó con `list-object-versions` sobre el bucket del state |
+| S3 (datos) | CreateBucket funciona. `GetBucketObjectLockConfiguration` denegado por SCP (L1). Put/Get de versionado, cifrado y PAB funcionan (aplicados a mano y leídos con AWS CLI). Sin verificar: operaciones con objetos del bucket de datos (ingesta, lectura de rag, `s3 cp/rm` del export de Postgres) | parcial (2026-11-26) |
 | EC2 | Describe*, RunInstances, SG, EIP, Start/StopInstances | probable |
 | IAM | GetRole y PassRole sobre LabRole; PassRole sobre LabInstanceProfile | probable |
 | ECS | Cluster, task definitions, servicios, ListTasks, Container Insights | probable |
