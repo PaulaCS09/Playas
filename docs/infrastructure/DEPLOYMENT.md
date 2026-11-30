@@ -89,8 +89,9 @@ explícita.
 ## Alternativa: despliegue desde un bastion
 
 El despliegue oficial es desde WSL con `scripts/playas.sh`. `scripts/deploy_bastion_ec2.sh`
-(EC2 temporal con las herramientas instaladas) es una alternativa; su detalle está en el
-README raíz, sección "Alternativa: desplegar desde una EC2 bastion". Límites que conviene
+(EC2 temporal con las herramientas instaladas) es una alternativa; su detalle está en la
+sección [Alternativa: desplegar desde una EC2 bastion](#alternativa-desplegar-desde-una-ec2-bastion)
+de la variante escalable (más abajo). Límites que conviene
 conocer (todos verificables en el script):
 
 - **No despliega ingesta.** Solo ejecuta `vector-infraestructura/scripts/deploy.sh` y
@@ -153,5 +154,371 @@ pendiente; solo `test static` lo cubre). Requiere `backend.hcl`, `rag/.env` y
 haber hecho push del commit; la primera vez se ejecuta
 `ALLOW_EMPTY_STATE=1 economica/scripts/deploy.sh` y, para redesplegar solo la
 app, `economica/scripts/deploy.sh --skip-apply`. Pasos, start/stop y
-recuperación en [`economica/README.md`](../../economica/README.md); decisión
-en [ADR-006](adr/006-variante-economica.md).
+recuperación en [`economica/README.md`](../../economica/README.md); guía de
+instalación paso a paso en el [README raíz](../../README.md#instalación-paso-a-paso-variante-económica);
+decisión en [ADR-006](adr/006-variante-economica.md).
+
+## Variante escalable
+
+Guía del despliegue en tres stacks (ingesta, vector y rag) con ALB, ECS Fargate,
+EFS y dos EC2. Antes estaba en el README raíz. La operación del Terraform State
+(migración, rollback y recuperación de versiones) sigue en
+[Terraform State remoto](../../README.md#terraform-state-remoto).
+
+La guía siguiente describe el despliegue AWS con HTTP. Provisionar o importar
+datos no es lo mismo que encender una aplicación ya desplegada: para uso diario
+consultar [encendido y apagado](#apagarencender-el-cómputo-ahorro-de-costos).
+
+### Requisitos previos
+
+| Herramienta | Versión mínima |
+|---|---|
+| Terraform | 1.17.1 (`~> 1.17.1`) |
+| AWS CLI | 2.x |
+| Session Manager Plugin (AWS) | cualquiera |
+| Docker | 24.x |
+| Python + uv | cualquiera |
+
+**Credenciales AWS** con permisos para EC2, ECS, ECR, ALB, EFS y IAM (rol `LabRole` en AWS Academy):
+
+> No es necesario configurar credenciales si se usa una máquina Cloud9, pero esta debe tener al menos 100 GB en disco.
+
+```bash
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+export AWS_SESSION_TOKEN=...      # solo AWS Academy
+```
+
+- **Instalar Terraform (Ubuntu):**
+
+```bash
+wget -O - https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
+sudo apt update && sudo apt install terraform
+```
+
+- **Instalar uv:**
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+- **Instalar Session Manager Plugin (Ubuntu):** requerido por `deploy.sh` para el paso de ECS Exec (`aws ecs execute-command`) que importa los usuarios semilla a PostgreSQL.
+
+```bash
+# x86_64 (usar ubuntu_arm64 en la URL si `uname -m` devuelve aarch64)
+curl "https://s3.amazonaws.com/session-manager-downloads/plugin/latest/ubuntu_64bit/session-manager-plugin.deb" -o session-manager-plugin.deb
+sudo dpkg -i session-manager-plugin.deb
+session-manager-plugin   # debe responder "was installed successfully"
+```
+
+### Despliegue automático
+
+`scripts/playas.sh` es el punto de entrada de operación: reutiliza los scripts
+de esta sección y añade comprobaciones de solo lectura.
+
+```bash
+scripts/playas.sh doctor              # herramientas, credenciales, cuenta, backend y contratos
+scripts/playas.sh bootstrap           # bucket del Terraform State (una vez por cuenta)
+scripts/playas.sh plan all            # init + plan de ingesta → vector → rag, sin aplicar
+scripts/playas.sh deploy <stack|all>  # deploy.sh de cada stack, apply interactivo
+scripts/playas.sh status | health     # estado, costes fijos y health checks
+scripts/playas.sh backup-state all    # copia cifrada (GPG) del state fuera de AWS
+scripts/playas.sh test                # validaciones locales (las mismas que la CI)
+```
+
+Arquitectura, orden de despliegue, AWS Academy y resolución de problemas:
+[docs/infrastructure/](README.md).
+
+> **Primer despliegue en una cuenta de Learner Lab nueva** (sin state en S3):
+>
+> 1. Crear el bucket del state y `backend.hcl` (ver
+>    [Terraform State remoto](../../README.md#terraform-state-remoto), paso 1).
+> 2. Ejecutar los `deploy.sh` (o el bastion) con `ALLOW_EMPTY_STATE=1`
+>    **solo en esa ejecución**, como prefijo del comando, sin exportarla:
+>
+>    ```bash
+>    ALLOW_EMPTY_STATE=1 ./ingesta/infrastructure/scripts/deploy.sh
+>    ALLOW_EMPTY_STATE=1 ./vector-infraestructura/scripts/deploy.sh
+>    ALLOW_EMPTY_STATE=1 ./rag/infrastructure/scripts/deploy.sh
+>    # o, desde el bastion:
+>    ALLOW_EMPTY_STATE=1 BASTION_SSH_CIDR=<ip>/32 KEY_FILE=… ./scripts/deploy_bastion_ec2.sh
+>    ```
+>
+> Sin la variable, un state remoto vacío detiene el despliegue: en una cuenta
+> que ya tiene recursos indica un bucket o una key equivocados. Con ella, el
+> script se detiene igualmente si la key tuvo versiones o si ya existen
+> recursos del stack, y pide escribir el nombre del stack para confirmar (ver
+> [Comportamiento de los scripts con backend S3](../../README.md#3-comportamiento-de-los-scripts-con-backend-s3)).
+> No usarla si existe un state local: ese caso es una migración o, fuera de la
+> copia autoritativa, un state antiguo que hay que apartar (ver
+> [Terraform State remoto](../../README.md#terraform-state-remoto), paso 2).
+
+#### 1. Infraestructura vectorial (ChromaDB + Ollama en EC2)
+
+El script crea las EC2 con IP estática, actualiza las variables de entorno del proyecto con las IPs resultantes e importa los datos en ChromaDB:
+
+```bash
+./vector-infraestructura/scripts/deploy.sh
+```
+
+Los scripts de despliegue requieren una terminal interactiva: `terraform apply`
+muestra el plan y espera confirmación humana (`--auto-approve` no está
+permitido, y el script se detiene si `TF_CLI_ARGS*` o `TF_INPUT` están
+definidas). Antes de cada apply respaldan el state en `~/tfstate-backups/`
+(configurable con `TFSTATE_BACKUP_DIR`), fuera del clon y con permisos `600`:
+el archivo local o, con backend S3, `terraform state pull` (ver
+[Terraform State remoto](../../README.md#terraform-state-remoto)).
+
+Al finalizar, `rag/.env` y `rag/infrastructure/terraform.tfvars` quedan actualizados con `CHROMA_HOST` y `OLLAMA_BASE_URL`.
+
+#### 2. Aplicación RAG en ECS Fargate
+
+El paso anterior generó `rag/infrastructure/terraform.tfvars` con `postgres_password` y `jwt_secret_key` ya completados. Solo falta agregar al menos una API key de LLM:
+
+```hcl
+# Al menos una de las siguientes
+openai_api_key     = "..."   # OpenAI (prioridad 1)
+openrouter_api_key = "..."   # OpenRouter (prioridad 2)
+google_api_key     = "..."   # Gemini (prioridad 3)
+```
+
+Despliega la infraestructura ECS, construye las imágenes y las sube a ECR:
+
+```bash
+./rag/infrastructure/scripts/deploy.sh
+```
+
+Si un security group existe en AWS con un ID distinto al del state, el script
+se detiene sin modificar el state e indica los comandos `state rm`/`import`
+para que una persona los revise y ejecute manualmente.
+
+#### 3. Verificar
+
+```bash
+# URL pública
+terraform -chdir=rag/infrastructure output -raw alb_url
+
+# Logs en tiempo real
+aws logs tail /ecs/rag-playas-prod-app      --region us-east-1 --follow
+aws logs tail /ecs/rag-playas-prod-frontend --region us-east-1 --follow
+```
+
+La salida `alb_url` ya incluye `http://`; no agregar otro prefijo:
+
+- `/` → Frontend Next.js
+- `/api/` → Backend FastAPI
+- `/api/health` → Healthcheck
+
+#### 4. Exportar la base de datos PostgreSQL
+
+Fargate no permite `docker cp` ni montar el volumen EFS directamente, así que
+el script sube el dump a un bucket S3 puente (vía URL prefirmada) y luego lo
+descarga localmente en `data/backups/`:
+
+```bash
+./rag/infrastructure/scripts/export_postgres.sh --bucket <nombre-bucket-s3>
+```
+
+Por defecto conserva la copia en el bucket S3; usar `--delete-remote` para
+borrarla tras la descarga. Requiere el Session Manager Plugin (mismo requisito
+que `deploy.sh`, usa `aws ecs execute-command`).
+
+El dump contiene datos personales: la copia local queda con permisos `600` y la
+URL prefirmada de subida caduca a los 10 minutos. Como se firma antes de
+`pg_dump`, una base muy grande puede hacer que la subida falle con HTTP 403; en
+ese caso el script se detiene sin dejar un dump local incompleto.
+
+#### Alternativa: desplegar desde una EC2 bastion
+
+Si no quieres instalar Terraform, Docker, AWS CLI, etc. localmente, `scripts/deploy_bastion_ec2.sh`
+crea una EC2 temporal que hace todo el trabajo por ti: instala las dependencias, clona el
+repositorio y ejecuta los pasos 1 y 2 del despliegue automático descritos arriba.
+
+Requisitos:
+
+- Key pair `vockey` ya creado en EC2 (estándar en AWS Academy) y su `.pem` descargado localmente
+- `rag/.env` con `OPENAI_API_KEY` configurada (se transfiere a la EC2 por stdin, nunca queda
+  expuesta en logs ni en el script)
+- `backend.hcl` en la raíz del repositorio (bucket del state de tu cuenta; ver
+  [Terraform State remoto](../../README.md#terraform-state-remoto)). Antes de crear el security group o la
+  EC2, el script valida en local `backend.hcl` y el bucket igual que los `deploy.sh`
+  (paso 3 de esa sección) y después lo copia al bastion.
+- `BASTION_SSH_CIDR` con la IP pública autorizada para SSH, con máscara `/32`. El script
+  rechaza `0.0.0.0/0`. Si reutiliza el security group del bastion, se detiene cuando alguna
+  regla que alcance el puerto 22/tcp (IPv4 o IPv6, protocolo `-1` o un rango de puertos)
+  admite un origen distinto de `BASTION_SSH_CIDR`, y muestra el comando `revoke` para que una
+  persona lo ejecute. Si falta la regla `/32`, muestra el security group, la IP y la regla
+  `tcp/22` que va a crear, y la añade.
+- Una terminal interactiva: cada `terraform apply` se ejecuta por `ssh -t` y pide confirmación.
+  Para que un corte de red no interrumpa un apply, conviene trabajar dentro de `tmux` en la
+  máquina local.
+
+```bash
+BASTION_SSH_CIDR=203.0.113.10/32 KEY_FILE=/ruta/a/vockey.pem ./scripts/deploy_bastion_ec2.sh
+```
+
+La EC2 (`m4.large`, Ubuntu 24.04, 50GB, instance profile `LabInstanceProfile`) queda como bastion
+tras el despliegue — puedes conectarte por SSH para depurar o repetir pasos manualmente. El script
+imprime cada paso que ejecuta, tanto localmente como dentro de la instancia.
+
+> **Límites del bastion** (detalle en
+> [DEPLOYMENT.md](#alternativa-despliegue-desde-un-bastion)):
+> el despliegue oficial es desde WSL con `scripts/playas.sh`; el bastion no despliega
+> ingesta (`s3_bucket_name` debe venir de un despliegue previo), clona
+> `jpospinalo/playas` y exige la rama `main`, y no copia
+> `vector-infraestructura/terraform.tfvars`: créalo en el bastion con `umask 077` a partir de
+> `terraform.tfvars.example`, con `legacy_public_service_access` y la IP pública del bastion
+> `/32` en `operator_cidr_blocks`.
+
+Usa `BOOTSTRAP_ONLY=1` para solo aprovisionar la EC2 e instalar dependencias (git, Docker,
+Terraform, AWS CLI, uv, Session Manager Plugin) sin ejecutar los despliegues de Terraform:
+
+```bash
+BOOTSTRAP_ONLY=1 BASTION_SSH_CIDR=203.0.113.10/32 KEY_FILE=/ruta/a/vockey.pem ./scripts/deploy_bastion_ec2.sh
+```
+
+Si ya existe una instancia bastion (`rag-playas-bastion`) corriendo, el script la reutiliza en
+vez de crear una nueva.
+
+> Si el bastion ya tiene `~/playas`, el script no lo borra: copia los
+> `terraform.tfstate*` a `~/tfstate-backups/pre-pull-<fecha>/` y actualiza el
+> clon con `git pull --ff-only` (los states y tfvars están ignorados por Git).
+> Esas copias siguen dentro de la cuenta del Learner Lab: el responsable de
+> infraestructura debe resguardar los states fuera de AWS antes de repetir el
+> despliegue. No usar este script para encendido/apagado diario.
+>
+> El script se detiene sin actualizar el clon si `~/playas` no está en `main` o
+> tiene cambios en archivos versionados (por ejemplo, un `.terraform.lock.hcl`
+> reescrito por un `init -upgrade` antiguo o un `data/seed_users.sql` copiado
+> distinto del versionado). Revisarlos con `git -C ~/playas status` y
+> `git -C ~/playas diff`, y descartarlos o guardarlos manualmente antes de repetir.
+>
+> Si la ejecución termina antes de configurar la API key (por ejemplo, porque se
+> rechazó el primer apply), el script borra `~/.openai_api_key` del bastion; si no
+> lo consigue, lo indica para borrarlo manualmente.
+
+
+### Despliegue manual
+
+#### 1. Infraestructura vectorial (ChromaDB + Ollama en EC2)
+
+```bash
+cd vector-infraestructura
+terraform init -backend-config=../backend.hcl   # ver "Terraform State remoto"
+terraform apply
+
+# Ver las IPs asignadas
+terraform output
+```
+
+Actualiza manualmente `rag/.env` y `rag/infrastructure/terraform.tfvars` con los valores obtenidos:
+
+```bash
+# rag/.env
+CHROMA_HOST=<chromadb_public_ip>
+OLLAMA_BASE_URL=http://<ollama_public_ip>:11434
+
+# rag/infrastructure/terraform.tfvars
+chroma_host     = "<chromadb_public_ip>"
+ollama_base_url = "http://<ollama_public_ip>:11434"
+```
+
+Importa los datos en ChromaDB una vez que la instancia esté disponible:
+
+```bash
+cd rag
+uv run python3 ../data/import_to_chromadb.py \
+  ../data/<archivo>.jsonl.gz \
+  --host <chromadb_public_ip> \
+  --port 8000
+```
+
+#### 2. Aplicación RAG en ECS Fargate
+
+Configura las variables de entorno:
+
+```bash
+cp rag/infrastructure/terraform.tfvars.example rag/infrastructure/terraform.tfvars
+# Editar terraform.tfvars con todos los valores requeridos
+```
+
+Inicializa Terraform, aplica la infraestructura, construye las imágenes y fuerza el redespliegue:
+
+```bash
+cd rag/infrastructure
+terraform init -backend-config=../../backend.hcl
+terraform apply
+
+./scripts/push_images.sh
+
+aws ecs update-service --cluster rag-playas-prod --service rag-playas-prod-app \
+  --force-new-deployment --region us-east-1
+
+aws ecs update-service --cluster rag-playas-prod --service rag-playas-prod-frontend \
+  --force-new-deployment --region us-east-1
+```
+
+### Arquitectura desplegada
+
+```
+Internet
+   └── ALB (puerto 80)
+        ├── /api/*  → ECS Service: backend (FastAPI :8080) + postgres sidecar (:5432)
+        └── /*      → ECS Service: frontend (Next.js :3000)
+
+EFS         ←→ postgres  (persistencia)
+ChromaDB EC2 ←→ backend  (índice vectorial)
+Ollama EC2   ←→ backend  (embeddings)
+```
+
+| Servicio | Tipo | Puerto |
+|---|---|---|
+| Backend (FastAPI) | ECS Fargate 1024 CPU / 2048 MB | 8080 |
+| Frontend (Next.js) | ECS Fargate 256 CPU / 512 MB | 3000 |
+| ChromaDB | EC2 `t3.large` 30 GB | 8000 |
+| Ollama | EC2 `t3.large` 20 GB | 11434 |
+
+
+### Apagar/encender el cómputo (ahorro de costos)
+
+`stop.sh` apaga primero ambos servicios ECS (`app` y `frontend`) y confirma
+que quedaron en cero; después detiene las EC2 de ChromaDB y Ollama. No elimina
+EFS, EBS, índices ni conversaciones:
+
+```bash
+./rag/infrastructure/scripts/stop.sh
+```
+
+`start.sh` verifica primero las EC2 y sus servicios HTTP, enciende ECS y solo
+declara éxito cuando el backend (`/api/ready`) y el frontend responden a través
+del ALB:
+
+```bash
+./rag/infrastructure/scripts/start.sh
+```
+
+> Apagar no deja el costo en cero: ALB, EFS, EBS, CloudWatch y Elastic IP siguen
+> existiendo. No ejecutar ambos scripts simultáneamente ni apagar mientras
+> ingesta, evaluación o mantenimiento estén usando ChromaDB/Ollama. Requieren
+> credenciales AWS vigentes; iniciar primero el lab si se utiliza AWS Academy.
+> Ver [requisitos y comprobaciones](../../rag/infrastructure/README.md#encendido-y-apagado-seguro-startsh--stopsh).
+
+
+### Destruir la infraestructura
+
+```bash
+# ECS Fargate — revisar el plan y exportar PostgreSQL antes de destruir
+terraform -chdir=rag/infrastructure destroy
+
+# EC2 vectorial
+terraform -chdir=vector-infraestructura destroy
+```
+
+> El EFS de PostgreSQL y las EC2 de ChromaDB/Ollama tienen `prevent_destroy`,
+> así que estos `destroy` fallan hasta que se retire esa protección en un cambio
+> revisado. Antes, exportar PostgreSQL y conservar un respaldo de ChromaDB:
+> destruir o reemplazar las EC2 elimina sus discos e índice. Ver los
+> procedimientos en [rag/infrastructure/README.md](../../rag/infrastructure/README.md)
+> y [vector-infraestructura/README.md](../../vector-infraestructura/README.md). Para
+> ahorrar cómputo sin destruir datos, usar `stop.sh`.

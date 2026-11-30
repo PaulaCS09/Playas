@@ -14,5 +14,8 @@ explican cómo se combinan.
 | [evidencias/](evidencias/README.md) | Mediciones reales enmascaradas de despliegues |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Errores frecuentes y cómo resolverlos |
 
-Las operaciones de bajo nivel (migración manual del state, rollback,
-recuperación de versiones, bastion) siguen en el [README raíz](../../README.md).
+La instalación paso a paso de la variante económica está en el
+[README raíz](../../README.md#instalación-paso-a-paso-variante-económica), junto con las operaciones del
+State (migración manual, rollback y recuperación de versiones). La guía de la
+variante escalable y el bastion están en [DEPLOYMENT.md](DEPLOYMENT.md#variante-escalable).
+Los diagramas están en [img/](img/arquitectura-economica.png).
