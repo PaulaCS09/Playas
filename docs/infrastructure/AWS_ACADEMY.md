@@ -25,10 +25,10 @@ de esta tabla se ha observado en una ejecución real registrada en el repositori
   leerlo después, porque consulta su Object Lock. El bucket `rag-playas-data-<cuenta>`
   existe y se le aplicaron a mano Block Public Access, SSE-S3 y versionado. El
   state de ingesta podría tener el recurso como `tainted`; no se toca. Hasta
-  resolverlo (ADR-006 pendiente, tras la demo y con autorización): no relanzar
+  resolverlo ([ADR-007](adr/007-bucket-datos-learner-lab.md) pendiente, tras la demo y con autorización): no relanzar
   `deploy ingesta` y escribir `s3_bucket_name = "rag-playas-data-<cuenta>"` a mano en
   `rag/infrastructure/terraform.tfvars`, sin usar el output de ingesta.
-  Opciones a evaluar en ADR-006 (requieren autorización; ambas alteran el State de
+  Opciones a evaluar en [ADR-007](adr/007-bucket-datos-learner-lab.md) (requieren autorización; ambas alteran el State de
   ingesta): crear el bucket por CLI como el del state
   (`scripts/bootstrap_tfstate_bucket.sh`) y que Terraform gestione solo su
   configuración, o un bloque `removed`.

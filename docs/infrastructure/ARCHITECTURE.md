@@ -125,7 +125,7 @@ cada stack se planifica sin leer el state de otro.
   ni un `aws_s3_bucket_ownership_controls` con `BucketOwnerEnforced` (AWS lo aplica por defecto
   a los buckets nuevos, pero Terraform no lo fija), ni una regla de ciclo de vida para versiones no actuales:
   el versionado acumula versiones antiguas del corpus y su coste. Decisión del 26-nov-2026: se hará
-  tras la demo como cambio aparte, que solo añadirá recursos sin reemplazar el bucket y pasará por plan y aprobación. Aplicarlo depende de resolver antes L1 (ADR-006), porque un apply de ingesta falla en Academy.
+  tras la demo como cambio aparte, que solo añadirá recursos sin reemplazar el bucket y pasará por plan y aprobación. Aplicarlo depende de resolver antes L1 ([ADR-007](adr/007-bucket-datos-learner-lab.md)), porque un apply de ingesta falla en Academy.
 
 ## Pendiente de validar en una cuenta real
 
@@ -137,3 +137,12 @@ cada stack se planifica sin leer el state de otro.
 | AWS Backup del EFS | Desactivado por defecto (`enable_efs_backup`) |
 | Coste por sesión | No medido |
 | `deploy ingesta` en Academy | No se valida: falla por L1 (AccessDenied observado en `s3:GetBucketObjectLockConfiguration`, 2026-11-26) |
+
+## Variante económica
+
+Alternativa de un solo nodo (`economica/`): una EC2 con Docker Compose en lugar
+de ALB, Fargate, EFS y la segunda EC2, para reducir el coste en Learner Lab.
+No sustituye a los tres stacks anteriores ni los modifica, y **aún no se ha
+desplegado**. Decisión, riesgos aceptados y alternativas en
+[ADR-006](adr/006-variante-economica.md); arquitectura, variables, costes
+estimados y limitaciones en [`economica/README.md`](../../economica/README.md).

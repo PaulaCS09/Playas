@@ -59,7 +59,7 @@ scripts/playas.sh backup-state all             # 7. copia cifrada fuera de AWS
 > `s3:GetBucketObjectLockConfiguration` y el apply falla. Escribe a mano
 > `s3_bucket_name = "rag-playas-data-<cuenta>"` en `rag/infrastructure/terraform.tfvars`.
 > En una cuenta nueva donde el bucket de datos aún no existe, su creación inicial en Academy
-> también está pendiente de ADR-006: escribir el nombre a mano hace pasar `doctor`, pero no crea el bucket.
+> también está pendiente de [ADR-007](adr/007-bucket-datos-learner-lab.md): escribir el nombre a mano hace pasar `doctor`, pero no crea el bucket.
 > Detalle y estado en [L1](AWS_ACADEMY.md#restricciones-que-condicionan-la-infraestructura).
 
 Antes de escribir `si`, si `RAG_EXPECTED_AWS_ACCOUNT_ID` no está exportada,
@@ -144,3 +144,14 @@ scripts/playas.sh test unit     # tests de scripts con aws/terraform falsos
 El job `infra-static` de `.github/workflows/ci.yml` ejecuta
 `scripts/playas.sh test static`; `rag-test` ejecuta todos los tests unitarios.
 Ninguno usa credenciales ni backend.
+
+## Variante económica
+
+El stack `economica/` se despliega con su propio script, no con
+`scripts/playas.sh` (la integración de `deploy`, `start` y `stop` está
+pendiente; solo `test static` lo cubre). Requiere `backend.hcl`, `rag/.env` y
+haber hecho push del commit; la primera vez se ejecuta
+`ALLOW_EMPTY_STATE=1 economica/scripts/deploy.sh` y, para redesplegar solo la
+app, `economica/scripts/deploy.sh --skip-apply`. Pasos, start/stop y
+recuperación en [`economica/README.md`](../../economica/README.md); decisión
+en [ADR-006](adr/006-variante-economica.md).
