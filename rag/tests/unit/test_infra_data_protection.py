@@ -170,3 +170,62 @@ def test_encrypted_outside_root_block_does_not_count() -> None:
         "    volume_size = 20\n  }\n}\n"
     )
     assert not _root_device_encrypted(_resource_block(text, "aws_instance", "x"))
+
+
+# economica: EC2 única con disco de datos persistente. Comprobación estática de
+# economica/*.tf (sin Terraform ni AWS).
+ECONOMICA_DIR = REPO_ROOT / "economica"
+
+
+def _economica_tf() -> str:
+    return "\n".join(
+        _strip_comments(p.read_text(encoding="utf-8")) for p in sorted(ECONOMICA_DIR.glob("*.tf"))
+    )
+
+
+def test_economica_data_volume_keeps_prevent_destroy() -> None:
+    block = _resource_block(_economica_tf(), "aws_ebs_volume", "data")
+    lifecycle = re.search(r"lifecycle\s*\{[^}]*\}", block)
+    assert lifecycle, "economica: aws_ebs_volume.data no tiene bloque lifecycle"
+    assert re.search(r"prevent_destroy\s*=\s*true\b", lifecycle.group(0))
+
+
+FORBIDDEN_ECONOMICA_RESOURCES = [
+    pytest.param(r"aws_eip\w*", id="eip"),
+    pytest.param(r"aws_iam_\w+", id="iam"),
+    pytest.param(r"aws_s3_bucket\w*", id="s3"),
+    pytest.param(r"aws_ssm_parameter", id="ssm-parameter-resource"),
+]
+
+
+@pytest.mark.parametrize("pattern", FORBIDDEN_ECONOMICA_RESOURCES)
+def test_economica_creates_no_eip_iam_s3_or_ssm_parameter(pattern: str) -> None:
+    text = _economica_tf()
+    assert not re.search(rf'^\s*resource\s+"{pattern}"', text, flags=re.M)
+    # El data source de SSM (AMI) sí está permitido.
+    assert re.search(r'^\s*data\s+"aws_ssm_parameter"\s+"al2023_ami"', text, flags=re.M)
+
+
+def test_economica_forbidden_resource_detection_is_not_vacuous() -> None:
+    sample = 'data "aws_ssm_parameter" "a" {}\nresource "aws_iam_role" "r" {}\n'
+    assert re.search(r'^\s*resource\s+"aws_iam_\w+"', sample, flags=re.M)
+    assert not re.search(r'^\s*resource\s+"aws_ssm_parameter"', sample, flags=re.M)
+
+
+def test_economica_instance_has_no_key_name() -> None:
+    block = _resource_block(_economica_tf(), "aws_instance", "app")
+    assert not re.search(r"^\s*key_name\b", block, flags=re.M)
+
+
+def test_economica_instance_ignores_ami_and_user_data() -> None:
+    block = _resource_block(_economica_tf(), "aws_instance", "app")
+    ignored = _ignore_changes(block)
+    assert ignored is not None, "economica: aws_instance.app sin lifecycle.ignore_changes"
+    assert {"ami", "user_data"} <= ignored
+
+
+def test_economica_root_and_data_volumes_are_encrypted() -> None:
+    text = _economica_tf()
+    assert _root_device_encrypted(_resource_block(text, "aws_instance", "app"))
+    data = _resource_block(text, "aws_ebs_volume", "data")
+    assert re.search(r"^\s*encrypted\s*=\s*true\b", data, flags=re.M)

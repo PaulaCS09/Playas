@@ -1,0 +1,21 @@
+# Copiar a terraform.tfvars (no versionado) solo si hace falta cambiar algún
+# valor por defecto. Todas las variables son opcionales.
+
+# Tipo de la EC2: t3.medium (por defecto), t3.large o t3a.medium.
+# instance_type = "t3.medium"
+
+# Tamaño del disco raíz en GiB (30 a 100).
+# root_volume_size = 30
+
+# AZ de la subred por defecto de la VPC por defecto (si subnet_id es null).
+# us-east-1e no se admite: no ofrece los tipos t3/t3a.
+# availability_zone = "us-east-1a"
+
+# Subred pública concreta de la VPC por defecto (opcional).
+# subnet_id = "subnet-0123456789abcdef0"
+
+# Orígenes autorizados al puerto 80. Por defecto, Internet (app pública).
+# app_ingress_cidrs = ["0.0.0.0/0"]
+
+# Perfil de instancia existente del Learner Lab.
+# instance_profile_name = "LabInstanceProfile"

@@ -1,0 +1,146 @@
+# Override de la variante económica (un solo nodo EC2 t3.medium, 4 GB + 2 GB
+# de swap). Se combina con rag/docker-compose.yml SIN modificarlo:
+#
+#   cd /opt/playas/app/rag
+#   docker compose -f docker-compose.yml \
+#     -f ../economica/compose/docker-compose.economica.yml up -d --no-build
+#
+# El proyecto queda anclado en rag/ (directorio del primer -f): env_file .env
+# y ./docker/nginx.conf se resuelven allí. Este archivo solo usa rutas
+# absolutas, así que no depende de esa resolución.
+#
+# Variables obligatorias (las exporta economica/scripts/deploy.sh en la
+# instancia; compose falla si faltan):
+#   ECR_BACKEND_IMAGE   <cuenta>.dkr.ecr.<región>.amazonaws.com/<repo>:<sha>
+#   ECR_FRONTEND_IMAGE  ídem para el frontend
+#
+# ── Imágenes en vez de build ─────────────────────────────────────────────────
+# Compose fusiona los mapas del override con los del archivo base: un
+# `image:` aquí se suma al `build:` del base, no lo sustituye. Con ambos
+# presentes, `up --no-build` ya usaría la imagen indicada, pero `pull`
+# trataría el servicio como "construible" y un `up` sin --no-build
+# reconstruiría en la instancia. `build: !reset null` (Compose >= 2.24.0)
+# elimina el bloque build heredado, de modo que backend y frontend solo
+# pueden salir de ECR. deploy.sh comprueba esa versión mínima en la instancia.
+#
+# ── Reparto de memoria (mem_limit) ───────────────────────────────────────────
+# t3.medium: 4 GiB. Se reservan ~0,5 GiB para el kernel, dockerd/containerd y
+# el agente de SSM. Suma de límites: 3 520 MiB (~3,44 GiB).
+#   ollama    1280m  embeddinggemma (~0,6 GB de pesos) cargado de forma
+#                    permanente, 1 modelo y 1 petición en paralelo.
+#   backend   1024m  FastAPI + LangGraph + índice BM25 de todo el corpus en
+#                    memoria. También limita la importación del corpus, que
+#                    se ejecuta con `run` de este servicio (backend detenido).
+#   chromadb   640m  colección única (~26 MB comprimidos) con índice HNSW.
+#   postgres   256m  pocos usuarios y conversaciones.
+#   frontend   256m  Next.js standalone (node server.js).
+#   nginx       64m  proxy inverso.
+# Sin memswap_limit explícito, Docker permite a cada contenedor usar swap
+# hasta su mem_limit: un pico puntual se degrada a swap en vez de OOM. Los
+# valores son una estimación; medir con `docker stats` tras el despliegue.
+
+name: playas
+
+x-logging: &default-logging
+  # Rota los logs de los contenedores: el disco raíz es de 30 GB por defecto (root_volume_size).
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    # Se fusiona por ruta del contenedor: sustituye al volumen nombrado
+    # postgres_data del base. El disco de datos (EBS con prevent_destroy) lo
+    # monta el user-data en /opt/playas-data; deploy.sh verifica que está
+    # montado antes de cualquier `up`, para no inicializar PostgreSQL en el
+    # disco raíz desechable.
+    volumes:
+      - /opt/playas-data/postgres:/var/lib/postgresql/data
+    mem_limit: 256m
+    logging: *default-logging
+
+  backend:
+    build: !reset null
+    image: ${ECR_BACKEND_IMAGE:?ECR_BACKEND_IMAGE no definida (repo:sha de ECR)}
+    environment:
+      # `environment` tiene prioridad sobre env_file (.env), así que estos
+      # valores ganan aunque el .env del operador apunte a otras IPs.
+      # No se definen OLLAMA_RERANK_*: el reranker opcional (OllamaReranker)
+      # no se instancia en el flujo principal y no tiene valor por defecto.
+      CHROMA_HOST: chromadb
+      CHROMA_PORT: "8000"
+      OLLAMA_BASE_URL: http://ollama:11434
+    depends_on:
+      chromadb:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    mem_limit: 1024m
+    logging: *default-logging
+
+  frontend:
+    build: !reset null
+    image: ${ECR_FRONTEND_IMAGE:?ECR_FRONTEND_IMAGE no definida (repo:sha de ECR)}
+    mem_limit: 256m
+    logging: *default-logging
+
+  nginx:
+    mem_limit: 64m
+    logging: *default-logging
+
+  # ── ChromaDB ──────────────────────────────────────────────────────────────
+  # Misma versión que vector-infraestructura/scripts/ec2_chroma_db.sh. En
+  # Chroma 1.x la imagen arranca `chroma run /config.yaml`, cuyo
+  # persist_path es "/data" (rust/frontend/sample_configs/
+  # docker_single_node.yaml en la etiqueta 1.3.5); IS_PERSISTENT ya no se usa.
+  # Sin ports: solo accesible dentro de la red de compose.
+  chromadb:
+    image: chromadb/chroma:1.3.5
+    volumes:
+      - /opt/playas-data/chroma:/data
+    expose:
+      - "8000"
+    restart: unless-stopped
+    # La imagen (debian slim) no trae curl ni wget: se pide el heartbeat por
+    # /dev/tcp de bash y se exige un 200.
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8000 &&
+          printf 'GET /api/v2/heartbeat HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3 &&
+          head -n 1 <&3 | grep -q ' 200 '
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    mem_limit: 640m
+    logging: *default-logging
+
+  # ── Ollama (embeddings) ───────────────────────────────────────────────────
+  # Versión fijada (no latest): 0.40.19, última estable publicada (no rc) al
+  # preparar esta variante. embeddinggemma está soportado desde 0.11.10.
+  # Los modelos persisten en el disco de datos.
+  ollama:
+    image: ollama/ollama:0.40.19
+    volumes:
+      - /opt/playas-data/ollama:/root/.ollama
+    expose:
+      - "11434"
+    environment:
+      OLLAMA_KEEP_ALIVE: "-1"
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+    restart: unless-stopped
+    # `ollama list` consulta al servidor local y falla si no responde.
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 15s
+      timeout: 10s
+      retries: 8
+      start_period: 20s
+    mem_limit: 1280m
+    logging: *default-logging

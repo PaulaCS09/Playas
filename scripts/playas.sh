@@ -29,6 +29,10 @@ REGION="${TF_GUARD_REGION}"
 TERRAFORM_VERSION="1.17.1"
 SHELLCHECK_PY_VERSION="0.10.0.1"
 STACK_ORDER=(ingesta vector rag)
+# Solo para `test static` (fmt/validate/test sin AWS). economica aún no está en
+# STACK_ORDER ni en load_stacks: no entra en plan, deploy, backup-state,
+# status, start ni stop.
+STATIC_STACKS=(ingesta vector rag economica)
 NAME_PREFIX="${TF_DEFAULT_PROJECT}-${TF_DEFAULT_ENVIRONMENT}"
 INFRA_TESTS=(
   tests/unit/test_deploy_scripts_safety.py
@@ -79,6 +83,8 @@ stack_dir() {
     ingesta) echo "${REPO_ROOT}/ingesta/infrastructure" ;;
     vector)  echo "${REPO_ROOT}/vector-infraestructura" ;;
     rag)     echo "${REPO_ROOT}/rag/infrastructure" ;;
+    # Solo lo usa test_static: load_stacks no admite economica.
+    economica) echo "${REPO_ROOT}/economica" ;;
     *) die "Stack desconocido: $1 (ingesta, vector, rag o all)." ;;
   esac
 }
@@ -593,7 +599,7 @@ test_static() {
   local s dir data_dir
   local -a scripts
   command -v terraform >/dev/null 2>&1 || die "Falta terraform ${TERRAFORM_VERSION}."
-  for s in "${STACK_ORDER[@]}"; do
+  for s in "${STATIC_STACKS[@]}"; do
     dir="$(stack_dir "${s}")"
     log "Terraform fmt/validate/test: ${s}"
     terraform -chdir="${dir}" fmt -check -recursive -diff

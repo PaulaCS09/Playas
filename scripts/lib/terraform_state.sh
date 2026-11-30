@@ -442,6 +442,28 @@ tf_guard_probes() {
       tf_probe "cluster ECS" aws ecs describe-clusters --clusters "${pre}" \
         --query "clusters[?status=='ACTIVE'].clusterArn" --output text "${r[@]}"
       ;;
+    economica)
+      # Los nombres son literales de economica/locals.tf (local.name y
+      # local.region), no variables: no hay defaults que comprobar. Los filtros
+      # de EC2 son exactos (sin comodines), así que ningún otro recurso de la
+      # cuenta (p. ej. nlp-lab) puede contar.
+      pre="playas-economica"
+      tf_guard_default_vpc
+      tf_probe "EC2 de la variante económica" aws ec2 describe-instances \
+        --filters "Name=tag:Name,Values=${pre}-app" \
+                  "Name=instance-state-name,Values=pending,running,shutting-down,stopping,stopped" \
+        --query 'Reservations[].Instances[].InstanceId' --output text "${r[@]}"
+      tf_probe "security group de la variante económica" aws ec2 describe-security-groups \
+        --filters "Name=vpc-id,Values=${TF_GUARD_VPC}" "Name=group-name,Values=${pre}-app" \
+        --query 'SecurityGroups[].GroupId' --output text "${r[@]}"
+      tf_probe "repositorios ECR de la variante económica" aws ecr describe-repositories \
+        --query "repositories[?repositoryName=='${pre}/backend' || repositoryName=='${pre}/frontend'].repositoryName" \
+        --output text "${r[@]}"
+      tf_probe "disco de datos de la variante económica" aws ec2 describe-volumes \
+        --filters "Name=tag:Name,Values=${pre}-data" \
+                  "Name=status,Values=creating,available,in-use,error" \
+        --query 'Volumes[].VolumeId' --output text "${r[@]}"
+      ;;
     *)
       tf_fail "Stack desconocido para la protección de state vacío: ${stack}."
       ;;

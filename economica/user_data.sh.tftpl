@@ -1,0 +1,135 @@
+#!/bin/bash
+# Arranque de la EC2 única de la variante económica (Amazon Linux 2023).
+# Plantilla de Terraform (templatefile): las llaves de bash tras "$" se escapan duplicando el "$".
+#
+# Idempotente: puede relanzarse por SSM sin efectos secundarios. Sin secretos:
+# el .env de la aplicación llega por otra vía (lo gestiona deploy.sh).
+# Nunca reformatea el disco de datos: solo crea un sistema de archivos si
+# blkid no detecta ninguna firma en el dispositivo.
+# Al terminar crea /var/lib/playas/bootstrap-done (deploy.sh espera por él).
+set -euo pipefail
+
+trap 'echo "playas-bootstrap: error en la línea $LINENO" >&2' ERR
+
+DATA_DEVICE_LINK="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${data_volume_serial}"
+DATA_MOUNT_POINT="${data_mount_point}"
+DATA_LABEL="playas-data"
+DATA_WAIT_SECONDS=600
+COMPOSE_VERSION="${compose_version}"
+COMPOSE_SHA256="${compose_sha256}"
+COMPOSE_PLUGIN="/usr/local/lib/docker/cli-plugins/docker-compose"
+MARKER="/var/lib/playas/bootstrap-done"
+
+log() { echo "playas-bootstrap: $*"; }
+
+# ── 1. Swap de 2 GB ───────────────────────────────────────────────────────────
+if [ ! -f /swapfile ]; then
+  log "creando /swapfile (2 GB)"
+  rm -f /swapfile.tmp
+  dd if=/dev/zero of=/swapfile.tmp bs=1M count=2048 status=none
+  chmod 600 /swapfile.tmp
+  mkswap /swapfile.tmp >/dev/null
+  mv /swapfile.tmp /swapfile
+fi
+if ! swapon --show=NAME --noheadings | grep -qx /swapfile; then
+  swapon /swapfile
+fi
+grep -q '^/swapfile[[:space:]]' /etc/fstab || echo '/swapfile none swap defaults 0 0' >> /etc/fstab
+
+# ── 2. Paquetes: Docker, git, plugin compose y agente SSM ─────────────────────
+dnf install -y docker git
+
+if [ ! -x "$COMPOSE_PLUGIN" ] || ! echo "$COMPOSE_SHA256  $COMPOSE_PLUGIN" | sha256sum -c --quiet - 2>/dev/null; then
+  log "instalando docker compose v$COMPOSE_VERSION"
+  tmp="$(mktemp)"
+  curl -fsSL --retry 5 --retry-delay 5 -o "$tmp" \
+    "https://github.com/docker/compose/releases/download/v$COMPOSE_VERSION/docker-compose-linux-x86_64"
+  if ! echo "$COMPOSE_SHA256  $tmp" | sha256sum -c --quiet -; then
+    rm -f "$tmp"
+    log "sha256 del plugin compose no coincide; se aborta"
+    exit 1
+  fi
+  install -D -m 0755 "$tmp" "$COMPOSE_PLUGIN"
+  rm -f "$tmp"
+fi
+
+rpm -q amazon-ssm-agent >/dev/null 2>&1 || dnf install -y amazon-ssm-agent
+systemctl enable --now amazon-ssm-agent
+
+# ── 3. Disco de datos: esperar, formatear solo si está vacío y montar ─────────
+# El aws_volume_attachment se crea después de la instancia: el dispositivo
+# NVMe puede tardar en aparecer.
+log "esperando el disco de datos $DATA_DEVICE_LINK"
+waited=0
+until [ -e "$DATA_DEVICE_LINK" ]; do
+  if [ "$waited" -ge "$DATA_WAIT_SECONDS" ]; then
+    log "el disco de datos no apareció en $DATA_WAIT_SECONDS s; se aborta"
+    exit 1
+  fi
+  sleep 5
+  waited=$((waited + 5))
+done
+# settle solo espera a que udev vacíe su cola; puede expirar (código 1) sin
+# error real. El enlace by-id ya existe y blkid -p sondea el dispositivo
+# directamente, sin depender de la base de datos de udev.
+udevadm settle || true
+DATA_DEVICE="$(readlink -f "$DATA_DEVICE_LINK")"
+log "disco de datos: $DATA_DEVICE"
+
+# blkid -p: 0 = hay firma (sistema de archivos o tabla de particiones),
+# 2 = nada detectado, otro = error. Solo con 2 se formatea.
+set +e
+blkid -p "$DATA_DEVICE" >/dev/null 2>&1
+blkid_rc=$?
+set -e
+case "$blkid_rc" in
+  0)
+    log "el disco ya tiene contenido; no se formatea"
+    ;;
+  2)
+    log "disco vacío: creando xfs con etiqueta $DATA_LABEL"
+    # Sin -f: mkfs.xfs se niega si detecta una firma previa.
+    mkfs.xfs -L "$DATA_LABEL" "$DATA_DEVICE"
+    # settle deja que udev cree /dev/disk/by-uuid; si expira, no es un fallo:
+    # abajo blkid lee el UUID del disco (aborta si sale vacío) y mount
+    # resuelve UUID= también por sondeo; mountpoint -q confirma el montaje.
+    udevadm settle || true
+    ;;
+  *)
+    log "blkid falló (código $blkid_rc); no se toca el disco"
+    exit 1
+    ;;
+esac
+
+DATA_UUID="$(blkid -s UUID -o value "$DATA_DEVICE" || true)"
+DATA_FSTYPE="$(blkid -s TYPE -o value "$DATA_DEVICE" || true)"
+if [ -z "$DATA_UUID" ] || [ -z "$DATA_FSTYPE" ]; then
+  log "el disco no tiene un sistema de archivos montable (¿particionado?); se aborta"
+  exit 1
+fi
+
+mkdir -p "$DATA_MOUNT_POINT"
+if ! grep -q "[[:space:]]$DATA_MOUNT_POINT[[:space:]]" /etc/fstab; then
+  echo "UUID=$DATA_UUID $DATA_MOUNT_POINT $DATA_FSTYPE defaults,nofail 0 2" >> /etc/fstab
+  systemctl daemon-reload
+fi
+mountpoint -q "$DATA_MOUNT_POINT" || mount "$DATA_MOUNT_POINT"
+mountpoint -q "$DATA_MOUNT_POINT"
+mkdir -p "$DATA_MOUNT_POINT/postgres" "$DATA_MOUNT_POINT/chroma" "$DATA_MOUNT_POINT/ollama"
+
+# ── 4. Docker: solo arranca con el disco de datos montado ─────────────────────
+# Con nofail el sistema arranca aunque falte el disco; RequiresMountsFor impide
+# que Docker (y con él postgres/chroma) escriba en el disco raíz en ese caso.
+mkdir -p /etc/systemd/system/docker.service.d
+cat > /etc/systemd/system/docker.service.d/playas-data.conf <<EOF
+[Unit]
+RequiresMountsFor=$DATA_MOUNT_POINT
+EOF
+systemctl daemon-reload
+systemctl enable --now docker
+docker compose version
+
+# ── 5. Marcador de fin ────────────────────────────────────────────────────────
+mkdir -p "$(dirname "$MARKER")"
+touch "$MARKER"
+log "bootstrap completado"

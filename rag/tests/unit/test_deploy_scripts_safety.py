@@ -2139,6 +2139,21 @@ def test_state_lib_probe_names_exist_in_terraform() -> None:
         in _tf_text("ingesta/infrastructure")
     )
 
+    # economica: los nombres de las sondas son literales; deben coincidir con
+    # local.name de economica/locals.tf y con los recursos que usan ese prefijo.
+    economica = _lib_case_block("economica")
+    economica_tf = _tf_text("economica")
+    assert 'pre="playas-economica"' in economica
+    assert re.search(r'^\s*name\s*=\s*"playas-economica"\s*$', economica_tf, flags=re.M)
+    economica_suffixes = set(re.findall(r"\$\{pre\}(-[a-z][a-z-]*)", economica))
+    assert economica_suffixes == {"-app", "-data"}
+    for suffix in economica_suffixes:
+        assert f'"${{local.name}}{suffix}"' in economica_tf, suffix
+    ecr_suffixes = set(re.findall(r"\$\{pre\}(/[a-z]+)", economica))
+    assert ecr_suffixes == {"/backend", "/frontend"}
+    for suffix in ecr_suffixes:
+        assert f'"${{local.name}}{suffix}"' in economica_tf, suffix
+
 
 # ---------------------------------------------------------------------------
 # Bastion: orígenes SSH que no son CIDR (prefix lists y security groups, S10)
@@ -2462,3 +2477,551 @@ def test_rag_deploy_region_precedence(env: dict[str, str], expected: str, tmp_pa
     assert regional[0].startswith("aws ec2 describe-vpcs")
     for call in regional:
         assert call.endswith(f"--region {expected}") or f"--region {expected} " in call, call
+
+
+# ---------------------------------------------------------------------------
+# Stack economica: sondas de tf_guard_probes y tf_guard_empty_remote_state
+# ---------------------------------------------------------------------------
+
+# aws falso de la variante económica. Responde según los filtros recibidos, no
+# según el nombre de la operación: ECON_ONLY_FOR=<texto> solo devuelve ids si
+# la llamada contiene ese texto (p. ej. nlp-lab, que no debe contar nunca).
+# ECON_FAIL_ON=<subcadena> hace fallar la llamada que la contenga. Lo demás
+# (sts, bucket, versiones, VPC) se delega en el FAKE_AWS normal.
+ECONOMICA_AWS = """#!/usr/bin/env bash
+case "$*" in
+  *describe-instances*|*describe-security-groups*|*describe-repositories*|*describe-volumes*)
+    echo "aws $*" >> "${CALL_LOG}"
+    if [[ -n "${ECON_FAIL_ON:-}" && "$*" == *"${ECON_FAIL_ON}"* ]]; then
+      echo "An error occurred (${ECON_ERROR:-UnauthorizedOperation})" >&2; exit 255
+    fi
+    if [[ -n "${ECON_ONLY_FOR:-}" && "$*" != *"${ECON_ONLY_FOR}"* ]]; then exit 0; fi
+    case "$*" in
+      *describe-instances*) printf '%b' "${ECON_INSTANCES:-}" ;;
+      *describe-security-groups*) printf '%b' "${ECON_SG:-}" ;;
+      *describe-repositories*) printf '%b' "${ECON_ECR:-}" ;;
+      *describe-volumes*) printf '%b' "${ECON_VOLUMES:-}" ;;
+    esac
+    exit 0 ;;
+esac
+exec "${BASE_FAKE_AWS}" "$@"
+"""
+
+ECONOMICA_SNIPPET = (
+    'source "$LIB"; '
+    'tf_guard_probes "$TFDIR" economica; echo "PROBES-RC=$?"; '
+    'echo "FOUND=[${TF_GUARD_FOUND}]"; '
+    "TF_REMOTE_STATE_EMPTY=1; TF_STATE_BUCKET=rag-playas-tfstate-000000000000; "
+    "TF_AWS_ACCOUNT_ID=000000000000; "
+    'tf_guard_empty_remote_state "$TFDIR" economica; echo GUARD-OK'
+)
+
+# (variable del aws falso, descripción mostrada, id de ejemplo)
+ECONOMICA_RESOURCES = [
+    pytest.param("ECON_INSTANCES", "EC2 de la variante económica", "i-0abc123", id="ec2"),
+    pytest.param(
+        "ECON_SG", "security group de la variante económica", "sg-0abc123", id="security-group"
+    ),
+    pytest.param(
+        "ECON_ECR",
+        "repositorios ECR de la variante económica",
+        "playas-economica/backend",
+        id="ecr",
+    ),
+    pytest.param(
+        "ECON_VOLUMES", "disco de datos de la variante económica", "vol-0abc123", id="ebs"
+    ),
+]
+
+
+def _run_economica(
+    tmp_path: Path,
+    snippet: str = _LIB_SNIPPET,
+    env: dict[str, str] | None = None,
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    wrapper_dir = tmp_path / "bin-economica"
+    wrapper_dir.mkdir(exist_ok=True)
+    wrapper = wrapper_dir / "aws"
+    wrapper.write_text(ECONOMICA_AWS)
+    wrapper.chmod(0o755)
+    base = tmp_path / "bin"
+    tf_dir = tmp_path / "stack"
+    tf_dir.mkdir(exist_ok=True)
+    (tf_dir / "terraform.tf").write_text(_s3_backend_tf("economica"))
+    return _exec(
+        ["bash", "-c", snippet],
+        tmp_path,
+        env_extra={
+            "PATH": f"{wrapper_dir}{os.pathsep}{base}{os.pathsep}{os.environ['PATH']}",
+            "BASE_FAKE_AWS": str(base / "aws"),
+            "LIB": str(STATE_LIB),
+            "TFDIR": str(tf_dir),
+            "STACK": "economica",
+            **(env or {}),
+        },
+        stdin_text="economica\n",
+    )
+
+
+def test_economica_empty_state_without_resources_continues(tmp_path: Path) -> None:
+    result, calls = _run_economica(tmp_path, ECONOMICA_SNIPPET)
+    assert result.returncode == 0, result.stderr
+    assert "PROBES-RC=0" in result.stdout
+    assert "FOUND=[]" in result.stdout
+    assert "GUARD-OK" in result.stdout
+    assert "Escribe economica para continuar" in result.stderr
+    for op in ("describe-vpcs", "describe-instances", "describe-security-groups"):
+        _first(calls, op)
+    _first(calls, "describe-repositories")
+    _first(calls, "describe-volumes")
+    _assert_read_only(calls)
+
+
+@pytest.mark.parametrize(("var", "desc", "resource"), ECONOMICA_RESOURCES)
+def test_economica_empty_state_with_existing_resources_stops(
+    var: str, desc: str, resource: str, tmp_path: Path
+) -> None:
+    result, calls = _run_economica(tmp_path, env={var: resource})
+    assert result.returncode != 0
+    assert f"  - {desc}: {resource}" in result.stderr
+    assert "ya existen en AWS recursos del stack" in result.stderr
+    assert "GUARD-OK" not in result.stdout
+    assert "Escribe" not in result.stderr
+    _first(calls, "describe-volumes")  # se consultan todas las sondas antes de decidir
+    _assert_read_only(calls)
+
+
+def test_economica_tf_guard_found_names_every_existing_resource(tmp_path: Path) -> None:
+    env = {
+        "ECON_INSTANCES": "i-0abc123",
+        "ECON_SG": "sg-0abc123",
+        "ECON_ECR": "playas-economica/backend\\tplayas-economica/frontend",
+        "ECON_VOLUMES": "vol-0abc123",
+    }
+    result, _ = _run_economica(tmp_path, ECONOMICA_SNIPPET, env)
+    assert result.returncode != 0
+    assert "PROBES-RC=0" in result.stdout
+    for fragment in (
+        "  - EC2 de la variante económica: i-0abc123",
+        "  - security group de la variante económica: sg-0abc123",
+        "  - repositorios ECR de la variante económica: "
+        "playas-economica/backend playas-economica/frontend",
+        "  - disco de datos de la variante económica: vol-0abc123",
+    ):
+        assert fragment in result.stdout, fragment
+    assert "GUARD-OK" not in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("fail_on", "message"),
+    [
+        pytest.param(
+            "describe-instances",
+            "No se pudo comprobar EC2 de la variante económica",
+            id="ec2",
+        ),
+        pytest.param(
+            "describe-security-groups",
+            "No se pudo comprobar security group de la variante económica",
+            id="security-group",
+        ),
+        pytest.param(
+            "describe-repositories",
+            "No se pudo comprobar repositorios ECR de la variante económica",
+            id="ecr",
+        ),
+        pytest.param(
+            "describe-volumes",
+            "No se pudo comprobar disco de datos de la variante económica",
+            id="ebs",
+        ),
+    ],
+)
+@pytest.mark.parametrize("error", ["AccessDenied", "UnauthorizedOperation"])
+def test_economica_probe_api_error_never_counts_as_empty(
+    error: str, fail_on: str, message: str, tmp_path: Path
+) -> None:
+    result, calls = _run_economica(tmp_path, env={"ECON_FAIL_ON": fail_on, "ECON_ERROR": error})
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert "(credenciales, permisos o red)" in result.stderr
+    assert "GUARD-OK" not in result.stdout
+    assert "Escribe" not in result.stderr
+    assert fail_on in calls[-1]
+
+
+def test_economica_describe_vpcs_error_never_counts_as_empty(tmp_path: Path) -> None:
+    result, calls = _run_economica(tmp_path, env={"FAKE_AWS_FAIL_ON": "describe-vpcs"})
+    assert result.returncode != 0
+    assert "No se pudo consultar la VPC por defecto" in result.stderr
+    assert "GUARD-OK" not in result.stdout
+    assert "Escribe" not in result.stderr
+    assert "describe-vpcs" in calls[-1]
+    assert not any("describe-instances" in c for c in calls)
+
+
+def test_economica_probes_use_exact_filters_without_wildcards(tmp_path: Path) -> None:
+    result, calls = _run_economica(tmp_path)
+    assert result.returncode == 0, result.stderr
+    probes = [c for c in calls if " describe-" in c and "describe-vpcs" not in c]
+    assert len(probes) == 4, probes
+    assert not any("*" in c.replace("'*'", "") for c in probes), probes
+    assert not any("nlp-lab" in c for c in calls)
+    ec2 = calls[_first(calls, "describe-instances")]
+    assert "Name=tag:Name,Values=playas-economica-app " in ec2
+    assert "Name=instance-state-name,Values=pending,running,shutting-down,stopping,stopped" in ec2
+    assert "terminated" not in ec2
+    sg = calls[_first(calls, "describe-security-groups")]
+    assert "Name=group-name,Values=playas-economica-app " in sg
+    assert "Name=vpc-id,Values=vpc-0123456789abcdef0" in sg
+    ecr = calls[_first(calls, "describe-repositories")]
+    assert "repositoryName=='playas-economica/backend'" in ecr
+    assert "repositoryName=='playas-economica/frontend'" in ecr
+    vol = calls[_first(calls, "describe-volumes")]
+    assert "Name=tag:Name,Values=playas-economica-data " in vol
+    for call in probes:
+        assert "--region us-east-1" in call
+
+
+def test_economica_ignores_resources_of_other_stacks(tmp_path: Path) -> None:
+    """Un aws que solo devuelve ids para nlp-lab no produce hallazgos."""
+    env = {
+        "ECON_ONLY_FOR": "nlp-lab",
+        "ECON_INSTANCES": "i-nlp",
+        "ECON_SG": "sg-nlp",
+        "ECON_ECR": "nlp-lab/backend",
+        "ECON_VOLUMES": "vol-nlp",
+    }
+    result, _ = _run_economica(tmp_path, ECONOMICA_SNIPPET, env)
+    assert result.returncode == 0, result.stderr
+    assert "FOUND=[]" in result.stdout
+    assert "GUARD-OK" in result.stdout
+    for leaked in ("i-nlp", "sg-nlp", "nlp-lab", "vol-nlp"):
+        assert leaked not in result.stdout + result.stderr
+
+
+# ---------------------------------------------------------------------------
+# economica/scripts/deploy.sh: funciones cargables con source
+# ---------------------------------------------------------------------------
+
+# ECONOMICA_DEPLOY_UNDER_TEST permite probar una copia mutada sin tocar el original.
+ECONOMICA_DEPLOY = Path(
+    os.environ.get("ECONOMICA_DEPLOY_UNDER_TEST")
+    or REPO_ROOT / "economica" / "scripts" / "deploy.sh"
+)
+PLAYAS_CLI = REPO_ROOT / "scripts" / "playas.sh"
+CANARY = "s3cr3t-canario-XYZ"
+
+# Dobles que registran la llamada: ninguna prueba de rechazo temprano debe
+# llegar a ellos.
+FAKE_LOGGING_TOOL = """#!/usr/bin/env bash
+echo "$(basename "$0") $*" >> "${CALL_LOG}"
+exit 0
+"""
+
+
+def _deploy_fakes(tmp_path: Path) -> None:
+    _install_fakes(tmp_path / "bin")
+    for name in ("docker", "git"):
+        fake = tmp_path / "bin" / name
+        fake.write_text(FAKE_LOGGING_TOOL)
+        fake.chmod(0o755)
+
+
+def _economica_fn(
+    tmp_path: Path, body: str, *, deploy: Path = ECONOMICA_DEPLOY, **kwargs
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Carga deploy.sh con source (sin ejecutar main) y corre ``body``."""
+    _deploy_fakes(tmp_path)
+    return _exec(
+        ["bash", "-c", f'source "$DEPLOY"; {body}'],
+        tmp_path,
+        env_extra={"DEPLOY": str(deploy), **kwargs.pop("env_extra", {})},
+        **kwargs,
+    )
+
+
+def _economica_script(
+    tmp_path: Path, *args: str, deploy: Path = ECONOMICA_DEPLOY, **kwargs
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    _deploy_fakes(tmp_path)
+    return _exec(["bash", str(deploy), *args], tmp_path, **kwargs)
+
+
+def test_economica_deploy_source_has_no_side_effects(tmp_path: Path) -> None:
+    _deploy_fakes(tmp_path)
+    snippet = (
+        'before_opts="$-"; before_umask="$(umask)"; before_traps="$(trap -p)"; '
+        'source "$DEPLOY"; '
+        '[[ "$-" == "${before_opts}" ]] && echo OPTS-SAME; '
+        '[[ "$(umask)" == "${before_umask}" ]] && echo UMASK-SAME; '
+        '[[ "$(trap -p)" == "${before_traps}" ]] && echo TRAPS-SAME; '
+        'echo "AWS_PAGER=${AWS_PAGER-unset}"; '
+        "declare -F main check_plan_text parse_args >/dev/null && echo FUNCS-OK"
+    )
+    result, calls = _exec(
+        [
+            "env",
+            "-i",
+            f"PATH={tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+            f"HOME={tmp_path}",
+            f"CALL_LOG={tmp_path / 'calls.log'}",
+            f"DEPLOY={ECONOMICA_DEPLOY}",
+            "bash",
+            "-c",
+            snippet,
+        ],
+        tmp_path,
+        tty=False,
+    )
+    assert result.returncode == 0, result.stderr
+    for marker in ("OPTS-SAME", "UMASK-SAME", "TRAPS-SAME", "AWS_PAGER=unset", "FUNCS-OK"):
+        assert marker in result.stdout, (marker, result.stdout, result.stderr)
+    assert calls == []
+
+
+PLAN_ADD = (
+    "Terraform will perform the following actions:\n\nPlan: 1 to add, 0 to change, 0 to destroy.\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "rc"),
+    [
+        pytest.param("\nNo changes. Your infrastructure matches.\n", 2, id="sin-cambios"),
+        pytest.param('\nChanges to Outputs:\n  ~ public_dns = "a" -> "b"\n', 2, id="solo-outputs"),
+        pytest.param(PLAN_ADD, 0, id="add"),
+        pytest.param(
+            PLAN_ADD + '\nChanges to Outputs:\n  + public_dns = "x"\n', 0, id="add-y-outputs"
+        ),
+        pytest.param(
+            "  # aws_instance.app must be replaced\nPlan: 1 to add, 0 to change, 1 to destroy.\n",
+            1,
+            id="replace",
+        ),
+        pytest.param(
+            "  # aws_instance.app must be replaced\nPlan: 1 to add, 0 to change, 0 to destroy.\n",
+            1,
+            id="replace-solo-por-texto",
+        ),
+        pytest.param("\nPlan: 0 to add, 0 to change, 1 to destroy.\n", 1, id="destroy"),
+        pytest.param(
+            "\nPlan: 0 to add, 0 to change, 0 to destroy.\n  # x will be destroyed\n",
+            1,
+            id="destroyed",
+        ),
+        pytest.param("\nPlan: 1 to import, 0 to add, 0 to change, 0 to destroy.\n", 1, id="import"),
+        pytest.param("\nPlan: 0 to add, 0 to change, 0 to destroy, 1 to forget.\n", 1, id="forget"),
+        pytest.param("\nalgo irreconocible\n", 1, id="irreconocible"),
+        pytest.param("\nPlan: texto raro\n", 1, id="resumen-irreconocible"),
+    ],
+)
+def test_economica_check_plan_text(text: str, rc: int, tmp_path: Path) -> None:
+    result, calls = _economica_fn(
+        tmp_path,
+        '( check_plan_text "$PLAN_TEXT" ); echo "RC=$?"',
+        env_extra={"PLAN_TEXT": text},
+    )
+    assert f"RC={rc}" in result.stdout, (result.stdout, result.stderr)
+    assert result.returncode == 0
+    assert calls == []
+    if rc == 1:
+        assert "✗" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("text", "rc"),
+    [
+        pytest.param("No changes.\n", 2, id="sin-cambios"),
+        pytest.param(PLAN_ADD, 0, id="add"),
+        pytest.param("  # aws_instance.app must be replaced\n", 1, id="replace"),
+    ],
+)
+def test_economica_check_plan_delegates_to_terraform_show(
+    text: str, rc: int, tmp_path: Path
+) -> None:
+    """check_plan lee el plan con `terraform show -no-color` y delega."""
+    show_dir = tmp_path / "bin-show"
+    show_dir.mkdir()
+    show = show_dir / "terraform"
+    show.write_text(
+        '#!/usr/bin/env bash\necho "terraform $*" >> "${CALL_LOG}"\nprintf \'%s\' "$PLAN_TEXT"\n'
+    )
+    show.chmod(0o755)
+    result, calls = _economica_fn(
+        tmp_path,
+        '( check_plan /x/economica.tfplan ); echo "RC=$?"',
+        env_extra={
+            "PLAN_TEXT": text,
+            "PATH": f"{show_dir}{os.pathsep}{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+        },
+    )
+    assert f"RC={rc}" in result.stdout, (result.stdout, result.stderr)
+    assert len(calls) == 1
+    assert " show -no-color /x/economica.tfplan" in calls[0]
+    assert "-auto-approve" not in calls[0] and " apply" not in calls[0]
+
+
+@pytest.mark.parametrize(
+    ("args", "rc", "skip"),
+    [
+        pytest.param("", 0, "0", id="sin-argumentos"),
+        pytest.param("--skip-apply", 0, "1", id="skip-apply"),
+        pytest.param("--help", 0, None, id="help"),
+        pytest.param("-h", 0, None, id="h"),
+        pytest.param("--auto-approve", 1, None, id="auto-approve"),
+        pytest.param("--desconocido", 1, None, id="desconocido"),
+        pytest.param("--skip-apply --auto-approve", 1, None, id="skip-y-auto-approve"),
+    ],
+)
+def test_economica_parse_args(args: str, rc: int, skip: str | None, tmp_path: Path) -> None:
+    result, calls = _economica_fn(
+        tmp_path, f'parse_args {args}; echo "SKIP_APPLY=${{SKIP_APPLY}}"', tty=False
+    )
+    assert result.returncode == rc, (result.stdout, result.stderr)
+    if skip is not None:
+        assert f"SKIP_APPLY={skip}" in result.stdout
+    if rc == 1:
+        assert "Argumento no admitido" in result.stderr
+        assert "SKIP_APPLY=" not in result.stdout
+    assert calls == []
+
+
+@pytest.mark.parametrize("args", [["--auto-approve"], ["--desconocido"]])
+def test_economica_script_rejects_bad_args_before_terraform_or_aws(
+    args: list[str], tmp_path: Path
+) -> None:
+    result, calls = _economica_script(tmp_path, *args, stdin_text="\x04")
+    assert result.returncode != 0
+    assert "Argumento no admitido" in result.stderr
+    assert calls == []
+
+
+def test_economica_script_without_tty_stops_before_terraform_or_aws(tmp_path: Path) -> None:
+    result, calls = _economica_script(tmp_path, tty=False)
+    assert result.returncode != 0
+    assert "terminal interactiva" in result.stderr
+    assert calls == []
+
+
+@pytest.mark.parametrize(("tty", "rc"), [(False, 1), (True, 0)])
+def test_economica_require_tty(tty: bool, rc: int, tmp_path: Path) -> None:
+    result, calls = _economica_fn(tmp_path, "require_tty; echo TTY-OK", tty=tty)
+    assert result.returncode == rc, result.stderr
+    assert ("TTY-OK" in result.stdout) is (rc == 0)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "var", ["TF_CLI_ARGS", "TF_CLI_ARGS_init", "TF_CLI_ARGS_plan", "TF_CLI_ARGS_apply", "TF_INPUT"]
+)
+def test_economica_rejects_terraform_cli_overrides(var: str, tmp_path: Path) -> None:
+    """Con TTY: llega a preflight, que las rechaza antes de tocar terraform o aws."""
+    result, calls = _economica_script(tmp_path, env_extra={var: "-auto-approve"}, stdin_text="\x04")
+    assert result.returncode != 0
+    assert f"{var} está definida" in result.stderr
+    assert calls == []
+    # Y la función aislada.
+    result, calls = _economica_fn(tmp_path, "preflight", env_extra={var: "-auto-approve"})
+    assert result.returncode != 0
+    assert f"{var} está definida" in result.stderr
+    assert calls == []
+
+
+def _app_env(tmp_path: Path, content: str) -> Path:
+    path = tmp_path / "app.env"
+    path.write_text(content)
+    path.chmod(0o600)
+    return path
+
+
+VALID_ENV = (
+    f"JWT_SECRET_KEY={CANARY}-jwt\nPOSTGRES_PASSWORD={CANARY}-pg\nOPENAI_API_KEY={CANARY}-llm\n"
+)
+
+
+def _validate_env(tmp_path: Path, content: str):
+    path = _app_env(tmp_path, content)
+    return _economica_fn(tmp_path, f'validate_app_env "{path}"; echo VALID-OK', tty=False)
+
+
+def test_economica_validate_app_env_accepts_valid_env_without_leaking(tmp_path: Path) -> None:
+    result, calls = _validate_env(tmp_path, VALID_ENV)
+    assert result.returncode == 0, result.stderr
+    assert "VALID-OK" in result.stdout
+    assert CANARY not in result.stdout + result.stderr
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        pytest.param(
+            f"POSTGRES_PASSWORD={CANARY}-pg\nOPENAI_API_KEY={CANARY}-llm\n",
+            "JWT_SECRET_KEY",
+            id="sin-jwt",
+        ),
+        pytest.param(
+            f"JWT_SECRET_KEY={CANARY}-jwt\nPOSTGRES_PASSWORD=\nOPENAI_API_KEY={CANARY}-llm\n",
+            "POSTGRES_PASSWORD",
+            id="postgres-vacio",
+        ),
+        pytest.param(
+            f"JWT_SECRET_KEY={CANARY}-jwt\nPOSTGRES_PASSWORD={CANARY}-pg\nOPENAI_API_KEY=\n",
+            "al menos una de OPENAI_API_KEY",
+            id="sin-clave-llm",
+        ),
+        pytest.param(
+            f"JWT_SECRET_KEY=dev-secret-change-me-in-production\n"
+            f"POSTGRES_PASSWORD={CANARY}-pg\nOPENAI_API_KEY={CANARY}-llm\n",
+            "JWT_SECRET_KEY",
+            id="jwt-de-desarrollo",
+        ),
+        pytest.param(
+            f"JWT_SECRET_KEY=cambia-esto\nPOSTGRES_PASSWORD={CANARY}-pg\n"
+            f"OPENAI_API_KEY={CANARY}-llm\n",
+            "JWT_SECRET_KEY",
+            id="jwt-cambia",
+        ),
+        pytest.param(
+            f"JWT_SECRET_KEY={CANARY}-jwt\nPOSTGRES_PASSWORD=cambia-clave\n"
+            f"OPENAI_API_KEY={CANARY}-llm\n",
+            "POSTGRES_PASSWORD",
+            id="postgres-cambia",
+        ),
+    ],
+)
+def test_economica_validate_app_env_rejects_invalid_env_without_leaking(
+    content: str, message: str, tmp_path: Path
+) -> None:
+    result, calls = _validate_env(tmp_path, content)
+    assert result.returncode == 1
+    assert message in result.stderr
+    assert "VALID-OK" not in result.stdout
+    assert CANARY not in result.stdout + result.stderr
+    assert calls == []
+
+
+def test_economica_remote_data_is_idempotent_and_never_recreates(tmp_path: Path) -> None:
+    result, _ = _economica_fn(tmp_path, "remote_data", tty=False)
+    assert result.returncode == 0, result.stderr
+    assert '-ge "${expected}"' in result.stdout
+    assert "--recreate" not in result.stdout.replace("# Sin --recreate", "")
+
+
+@pytest.mark.parametrize("command", ["plan", "backup-state"])
+def test_playas_cli_does_not_manage_economica(command: str, tmp_path: Path) -> None:
+    _deploy_fakes(tmp_path)
+    result, calls = _exec(["bash", str(PLAYAS_CLI), command, "economica"], tmp_path, tty=False)
+    assert result.returncode == 1
+    assert "Stack desconocido" in result.stderr
+    assert not any(c.startswith("terraform") for c in calls)
+
+
+def test_playas_cli_economica_is_static_only() -> None:
+    text = PLAYAS_CLI.read_text()
+    order = re.search(r"^STACK_ORDER=\(([^)]*)\)", text, flags=re.M)
+    static = re.search(r"^STATIC_STACKS=\(([^)]*)\)", text, flags=re.M)
+    assert order and static
+    assert "economica" not in order.group(1).split()
+    assert "economica" in static.group(1).split()
