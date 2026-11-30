@@ -3,7 +3,11 @@
 Describe lo declarado en el repositorio. Que los recursos existan en una
 cuenta solo se sabe tras desplegarlos (`scripts/playas.sh status`).
 
-![Arquitectura de infraestructura de PLAYAS](arquitectura.svg)
+![Arquitectura de la variante económica de PLAYAS: una EC2 con Docker Compose, ECR, SSM, Parameter Store y State remoto en S3](img/arquitectura-economica.png)
+
+[Versión vectorial (SVG)](img/arquitectura-economica.svg) ·
+[Variante escalable (PNG)](img/arquitectura-escalable.png) ·
+[Escalable en SVG](img/arquitectura-escalable.svg)
 
 El porqué de cada decisión está en los [ADR](adr/README.md); qué control
 verifica cada prueba, en [CONTROLS.md](CONTROLS.md).
