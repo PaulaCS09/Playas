@@ -1,6 +1,6 @@
 # AWS Academy Learner Lab
 
-Salvo lo indicado con fecha en la columna Estado de las filas de S3, ningún permiso
+Salvo lo indicado con fecha en la columna Estado (S3 y variante económica), ningún permiso
 de esta tabla se ha observado en una ejecución real registrada en el repositorio. **Probable**: flujo que ya usaba `main`.
 **No verificado**: nuevo o señalado como no comprobado.
 
@@ -50,6 +50,11 @@ de esta tabla se ha observado en una ejecución real registrada en el repositori
 | EFS | File system cifrado, access point, mount targets; ClientMount/ClientWrite con IAM | probable |
 | AWS Backup | Política del EFS | no verificado — desactivado por defecto |
 | CloudWatch Logs | Log groups (14 días), `logs tail` | probable |
+| SSM | `send-command` (Run Command) sobre la EC2 con `LabInstanceProfile` | observado el 2026-11-30 (variante económica) |
+| SSM Parameter Store | `put-parameter` `SecureString` y lectura desde la instancia | observado el 2026-11-30 |
+| ECR | `docker push` desde el operador y pull desde la EC2 | observado el 2026-11-30 |
+| Pricing | `pricing:GetProducts` | **denegado** (AccessDeniedException, 2026-11-30) |
+| Cost Explorer | Consulta de coste de la cuenta | accesible, con ~24 h de retraso; agrega toda la cuenta y el uso queda compensado con créditos (Usage 0,348 USD, Credit −0,348 USD, 28 a 30-nov); no atribuye por recurso |
 
 ## Costes
 
@@ -68,3 +73,23 @@ Estimados a partir de Terraform, no de un inventario real.
 `scripts/playas.sh stop` apaga EC2 y ECS, pero el ALB y las EIP son el coste
 fijo principal; eliminarlos sería un cambio de arquitectura que requiere
 decisión del equipo. Container Insights (`ecs.tf`) añade métricas de pago.
+
+### Variante económica (medido el 2026-11-30)
+
+Recursos y tamaños reales × precios públicos de referencia de us-east-1
+(pricing API denegada). No es la factura. Evidencia:
+[2026-11-30-economica.md](evidencias/2026-11-30-economica.md).
+
+| Recurso | Precio de referencia | Encendida (USD/h) | Apagada (USD/mes) |
+|---|---|---|---|
+| EC2 t3.medium On-Demand (créditos standard) | 0,0416 USD/h | 0,0416 | 0 |
+| EBS gp3 40 GB (30+10) | 0,08 USD/GB-mes | 0,0044 | 3,20 |
+| IPv4 pública automática (se libera al parar) | 0,005 USD/h | 0,0050 | 0 |
+| ECR 0,251 GB | 0,10 USD/GB-mes | 0,00003 | 0,025 |
+| **Total** | | **≈ 0,051 USD/h** | **≈ 3,23 USD/mes** |
+
+El disco de datos (`DeleteOnTermination=false`) sigue cobrando aunque se
+termine la instancia (contiene los datos de la app; tiene `prevent_destroy`;
+retirarlo requiere decisión en ADR y autorización). ECR conserva hasta 3
+imágenes por repo, así que puede llegar a ~0,075 USD/mes. Los costes de la variante actual de esta sección siguen
+sin medir.

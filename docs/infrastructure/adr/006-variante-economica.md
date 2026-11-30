@@ -6,8 +6,8 @@
 ## Contexto
 
 El Learner Lab tiene presupuesto limitado. La variante actual (ingesta, vector
-y rag) ronda 0,29 USD/h encendida (cifra del encargo, **estimada, pendiente de
-medir en el despliegue**) y, apagada, siguen cobrando el ALB, las IP públicas
+y rag) ronda 0,29 USD/h encendida (cifra del encargo, **estimada, no medida**: no se
+ha desplegado completa) y, apagada, siguen cobrando el ALB, las IP públicas
 y EFS. Hace falta una forma de tener la aplicación disponible con el mínimo
 gasto, sin cambiar el código ni la configuración funcional de la app.
 
@@ -71,7 +71,7 @@ Un stack Terraform independiente, `economica/` (State key
   configuración de Docker, tras `docker login`).
 - El disco de datos nunca se reformatea: el user-data solo crea el sistema de
   archivos si `blkid` no detecta firma.
-- Costes: ver la tabla estimada en [`economica/README.md`](../../../economica/README.md#costes-estimados-pendientes-de-medir-en-el-despliegue).
+- Costes: ver la tabla medida en [`economica/README.md`](../../../economica/README.md#costes-medidos-el-2026-11-30).
 
 ## Verificación
 
@@ -91,5 +91,27 @@ Un stack Terraform independiente, `economica/` (State key
   limpio, commit publicado en el remoto, `rag/.env` con `JWT_SECRET_KEY`,
   `POSTGRES_PASSWORD` y una clave de LLM, plan sin destrucciones ni
   reemplazos, y `/api/health` al final.
-- Pendiente: no hay despliegue real. Memoria (`docker stats`), tiempos y
-  costes sin medir.
+
+## Validación (2026-11-30)
+
+Primer despliegue real (commit `34efb7ea7e66`), ejecutado por Paula; la
+verificación fue de solo lectura. Detalle enmascarado en
+[evidencias/2026-11-30-economica.md](../evidencias/2026-11-30-economica.md).
+
+- **Tiempo:** 16 min 24 s de extremo a extremo; plan de 8 add, 0 change,
+  0 destroy. `/api/health` responde 200 en 0,19-0,35 s.
+- **Memoria:** cabe en `t3.medium` con margen **en reposo** (unos 36 min tras
+  el arranque): 1725 MiB disponibles de 3835, 46 MiB de swap usados, los seis
+  contenedores con `RestartCount=0` y `OOMKilled=false`; los contenedores usan
+  unos 1701 MiB de 3520 MiB de límites. `t3.large` no hace falta por ahora.
+  No es una prueba de carga.
+- **Costes medidos** (recursos reales × precios públicos de referencia, API
+  de precios denegada; no es la factura): ≈ 0,051 USD/h encendida y
+  ≈ 3,23 USD/mes apagada (EBS de 40 GB y ECR; con 3 imágenes por repo, hasta ~0,075 USD/mes de ECR). La cifra de la variante actual
+  (~0,29 USD/h) sigue siendo una estimación.
+- **Créditos de CPU (`standard`):** durante el despliegue el saldo bajó a unos
+  0,016 y la CPU quedó limitada al 20 % base; después se recuperó. Sin coste
+  extra, pero con carga sostenida las consultas irán lentas.
+- **No verificado:** comportamiento bajo carga, swap por contenedor,
+  recuperación tras stop/start y precios exactos por API. El cierre del
+  registro (`REGISTER_ENABLED=false`) sí lo verificó Paula.

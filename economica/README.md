@@ -3,8 +3,9 @@
 Stack Terraform independiente que ejecuta toda la plataforma en **una EC2**
 con Docker Compose. Decisión y alternativas:
 [ADR-006](../docs/infrastructure/adr/006-variante-economica.md) (estado:
-Aceptado). **No se ha desplegado todavía**: nada de lo que sigue se ha
-observado en una cuenta real.
+Aceptado). **Desplegado el 2026-11-30; verificación de solo lectura (health, contenedores, memoria, disco, puertos, documentos y costes de referencia) y cierre del registro verificado por Paula; comportamiento bajo carga y recuperación tras stop/start sin verificar** (commit `34efb7ea7e66`):
+mediciones en [la evidencia](../docs/infrastructure/evidencias/2026-11-30-economica.md).
+El primer despliegue tardó unos 16 min (16 min 24 s).
 
 ## Arquitectura
 
@@ -138,7 +139,8 @@ Al parar y arrancar cambian la IP y el DNS públicos; el output `public_dns`
 del State queda desactualizado hasta el siguiente `apply` o refresh, por eso
 se consulta EC2. Todos los servicios de Compose tienen `restart:
 unless-stopped` (`rag/docker-compose.yml` y el override), así que deberían
-volver solos con Docker; **no verificado tras un stop/start real**. Si la app
+volver solos con Docker; **no verificado tras un stop/start real** (la
+evidencia del 2026-11-30 no lo cubre). Si la app
 no vuelve, repetir `deploy.sh --skip-apply`, que además renueva el login de
 ECR (el token dura ~12 h).
 
@@ -156,39 +158,48 @@ ECR (el token dura ~12 h).
 - Los datos de chroma y postgres sobreviven a un redespliegue; no hay
   copias de seguridad del disco de datos (ver limitaciones).
 
-## Costes estimados, pendientes de medir en el despliegue
+## Costes medidos el 2026-11-30
 
-Precios públicos de On-Demand en us-east-1, tomados de las páginas de precios
-de AWS (EC2, EBS, VPC y ECR). **No se han verificado contra la factura ni
-consultado en línea durante la redacción**; revisarlos antes de citarlos.
+Recursos y tamaños reales × precios públicos de referencia de us-east-1
+(la API de precios está denegada en el lab). **No es la factura**; Cost
+Explorer agrega toda la cuenta y no permite atribuir por recurso. Detalle en
+[la evidencia](../docs/infrastructure/evidencias/2026-11-30-economica.md#costes).
 
-| Concepto | Precio unitario (fuente) | Cantidad | Estimado |
+| Recurso | Precio de referencia | Encendida (USD/h) | Apagada (USD/mes) |
 |---|---|---|---|
-| EC2 `t3.medium`, encendida | 0,0416 USD/h (precios EC2 On-Demand, Linux) | 1 | 0,0416 USD/h |
-| IPv4 pública | 0,005 USD/h (precios de VPC, IPv4 pública) | 1, solo encendida | 0,005 USD/h |
-| EBS gp3 raíz | 0,08 USD/GB-mes (precios de EBS) | 30 GB | 2,40 USD/mes |
-| EBS gp3 datos | 0,08 USD/GB-mes (precios de EBS) | 10 GB | 0,80 USD/mes |
-| ECR | 0,10 USD/GB-mes (precios de ECR) | 3 imágenes por repo, tamaño sin medir | sin estimar |
+| EC2 t3.medium On-Demand (créditos standard) | 0,0416 USD/h | 0,0416 | 0 |
+| EBS gp3 40 GB (30+10) | 0,08 USD/GB-mes | 0,0044 | 3,20 |
+| IPv4 pública automática (se libera al parar) | 0,005 USD/h | 0,0050 | 0 |
+| ECR 0,251 GB (2 imágenes; la política conserva hasta 3 por repo, así que puede llegar a ~0,075 USD/mes) | 0,10 USD/GB-mes | 0,00003 | 0,025 |
+| **Total** | | **≈ 0,051 USD/h** | **≈ 3,23 USD/mes** |
 
-- **Encendida:** ~0,047 USD/h de cómputo e IPv4, más ~3,20 USD/mes de EBS
-  (~0,004 USD/h) = **~0,05 USD/h**.
-- **Apagada:** el EBS (40 GB, ~3,20 USD/mes) y el almacenamiento de ECR; la
-  IPv4 automática se libera al parar.
-- La cifra de la variante actual (~0,29 USD/h) es la del encargo y tampoco
-  está medida.
-- Con `t3.large` el cómputo sube (precio sin incluir aquí). Con créditos
-  `standard` no hay cargo por CPU por encima de la base.
-- Tráfico de salida, solicitudes de LLM y SSM Parameter Store estándar no
-  están incluidos.
+- **Disco de datos:** tiene `DeleteOnTermination=false`; sobrevive a un
+  `terminate` de la instancia y se sigue pagando (contiene los datos de la
+  app; tiene `prevent_destroy`; retirarlo requiere decisión en ADR y
+  autorización).
+- **Créditos de CPU (`standard`):** durante el despliegue el saldo bajó a unos
+  0,016 y la CPU quedó limitada al 20 % base; se recuperó después. Sin coste
+  extra, pero con carga sostenida las consultas irán lentas.
+- La cifra de la variante actual (~0,29 USD/h) es la del encargo: estimada,
+  no medida.
+- Tráfico de salida, solicitudes de LLM y Parameter Store estándar no están
+  incluidos.
+
+## Tiempo y memoria medidos
+
+- Primer despliegue: 16 min 24 s de extremo a extremo.
+- En reposo (unos 36 min tras el arranque): 1725 MiB disponibles de 3835,
+  46 MiB de swap, unos 1701 MiB usados por los contenedores frente a 3520 MiB
+  de límites; el mayor es ollama (952,1 MiB de 1,25 GiB). `t3.large` no hace
+  falta por ahora. No es una prueba de carga.
 
 ## Limitaciones
 
 - Sin alta disponibilidad ni autoescalado; una sola AZ.
 - HTTP en el puerto 80 abierto a Internet por defecto (riesgo aceptado como en
   ADR-001); IP y DNS cambian en cada stop/start.
-- Memoria: los `mem_limit` del override suman ~3,4 GiB para 4 GiB de RAM más
-  2 GB de swap; son una estimación. Medir con `docker stats` y, si no cabe,
-  usar `t3.large`.
+- Memoria: los `mem_limit` del override suman 3520 MiB para 4 GiB de RAM más
+  2 GiB de swap. En reposo cabe (ver arriba); bajo carga no se ha medido.
 - Parameter Store guarda las versiones anteriores del `.env`;
   `POSTGRES_PASSWORD` solo se fija en el primer initdb.
 - Imágenes por etiqueta, no por digest. El plugin Compose se verifica por
@@ -196,5 +207,5 @@ consultado en línea durante la redacción**; revisarlos antes de citarlos.
 - Sin copias de seguridad del disco de datos ni cifrado de transporte.
 - No hay `aws_s3_bucket` ni IAM propio en este stack (L1 y restricciones del
   lab).
-- `deploy.sh` solo se ha probado con herramientas simuladas; el despliegue
-  real, los tiempos y la memoria están sin medir.
+- Sin verificar: comportamiento bajo carga, swap por contenedor,
+  recuperación tras stop/start y precios exactos por API.

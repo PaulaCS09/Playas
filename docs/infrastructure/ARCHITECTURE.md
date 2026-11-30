@@ -142,7 +142,20 @@ cada stack se planifica sin leer el state de otro.
 
 Alternativa de un solo nodo (`economica/`): una EC2 con Docker Compose en lugar
 de ALB, Fargate, EFS y la segunda EC2, para reducir el coste en Learner Lab.
-No sustituye a los tres stacks anteriores ni los modifica, y **aún no se ha
-desplegado**. Decisión, riesgos aceptados y alternativas en
+No sustituye a los tres stacks anteriores ni los modifica. **Desplegada el 2026-11-30; verificación de solo lectura (health, contenedores, memoria, disco, puertos, documentos y costes de referencia) y cierre del registro verificado por Paula; comportamiento bajo carga y recuperación tras stop/start sin verificar**
+([evidencia](evidencias/2026-11-30-economica.md)).
+Decisión, riesgos aceptados y alternativas en
 [ADR-006](adr/006-variante-economica.md); arquitectura, variables, costes
-estimados y limitaciones en [`economica/README.md`](../../economica/README.md).
+medidos y limitaciones en [`economica/README.md`](../../economica/README.md).
+
+### Variante actual (escalable) frente a económica
+
+| | Variante actual (escalable) | Económica |
+|---|---|---|
+| Componentes | ALB, ECS Fargate, EFS, 2 EC2 (vector), bastion, S3, ECR | 1 EC2 t3.medium con Docker Compose, 2 discos EBS, ECR |
+| Alta disponibilidad | Parcial: 1 tarea por servicio ECS tras el ALB (ECS la repone si cae), sin réplicas ni autoescalado | Ninguna: un nodo en una AZ |
+| Coste encendida | ~0,29 USD/h: estimado, no medido (no se ha desplegado completa) | ≈ 0,051 USD/h (medido el 2026-11-30 con precios de referencia; no es la factura) |
+| Coste apagada | ALB, IP públicas, EFS y EBS siguen cobrando (sin medir) | ≈ 3,23 USD/mes (EBS 40 GB y ECR; con 3 imágenes por repo, hasta ~0,075 USD/mes de ECR) |
+| IP y DNS | EIP fijas y DNS del ALB | IP y DNS públicos cambian en cada stop/start |
+| Tiempo de despliegue | Sin medir | 16 min 24 s el primero |
+| Operación | `scripts/playas.sh` (deploy, start, stop, status) | `economica/scripts/deploy.sh`; start/stop con AWS CLI; acceso por SSM, sin SSH |

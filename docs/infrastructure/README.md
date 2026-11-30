@@ -11,6 +11,7 @@ explican cómo se combinan.
 | [CONTROLS.md](CONTROLS.md) | Matriz control → implementación → prueba que lo verifica |
 | [DEPLOYMENT.md](DEPLOYMENT.md) | Uso de `scripts/playas.sh`: primer despliegue, actualización, respaldo cifrado |
 | [AWS_ACADEMY.md](AWS_ACADEMY.md) | Permisos, límites de Learner Lab y costes |
+| [evidencias/](evidencias/README.md) | Mediciones reales enmascaradas de despliegues |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | Errores frecuentes y cómo resolverlos |
 
 Las operaciones de bajo nivel (migración manual del state, rollback,
