@@ -4,7 +4,9 @@ on:
   push:
     # main es la rama de integración activa. v2 se conserva en el disparador
     # por compatibilidad, aunque no recibe trabajo activo actualmente.
-    branches: [main, develop, v2]
+    # infrastructure/platform-integration es la rama por defecto del fork
+    # PaulaCS09/Playas: sin ella, su CI (y la insignia del README) no se ejecuta.
+    branches: [main, develop, v2, infrastructure/platform-integration]
   pull_request:
     branches: [main]
 
