@@ -188,8 +188,10 @@ async def lifespan(app: FastAPI):
             await engine.dispose()
 
 
-# ── App ────────────────────────────────────────────────────────────────────
+from rag.middleware.security_shield import APISecurityShieldMiddleware
+from rag.routers import security_api
 
+# — App ──────────────────────────────────────────────────────────────────
 
 app = FastAPI(
     title="RAG Playas API",
@@ -199,6 +201,9 @@ app = FastAPI(
     version="0.2.0",
     lifespan=lifespan,
 )
+
+# 1. Escudo de seguridad API (debe ir ANTES de CORSMiddleware)
+app.add_middleware(APISecurityShieldMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
@@ -212,7 +217,7 @@ app.include_router(auth_router)
 app.include_router(conversations_router)
 app.include_router(feedback_router)
 app.include_router(admin_router)
-
+app.include_router(security_api.router)
 
 # ── Routes ─────────────────────────────────────────────────────────────────
 
